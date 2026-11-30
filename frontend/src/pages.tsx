@@ -1,10 +1,11 @@
 import { AlertTriangle, Gauge, Package, SlidersHorizontal, Timer } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import type { Alarms, History, Info, Live, Production, TagRow } from './api'
+import type { Alarms, History, Info, Live, Order, Production, TagRow } from './api'
 import { num, usePoll } from './api'
 import { BucketBars, mergeSeries, TrendChart } from './components/charts'
 import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './components/widgets'
 import { dateTime, duration, fmt, fmtValue } from './format'
+import { OrderProgress } from './OrdersPage'
 import type { Tokens } from './theme'
 
 export interface PageProps {
@@ -35,6 +36,8 @@ function scrapPct(prod: Production | null) {
 export function Overview({ info, live, tokens }: PageProps) {
   const prod = usePoll<Production>('/api/production?hours=8', 30000).data
   const alarms = usePoll<Alarms>('/api/alarms?hours=24', 15000).data
+  const order = usePoll<{ orders: Order[] }>(info.machine_id ? `/api/orders?machine_id=${info.machine_id}` : null, 15000).data?.orders
+    .find((o) => o.status === 'andamento' || o.status === 'pausada')
   const hist = useHistory(['CycleMonitor'], 480)
   const v = live?.values ?? {}
   const active = live?.status.active_alarms.length ?? 0
@@ -46,6 +49,16 @@ export function Overview({ info, live, tokens }: PageProps) {
 
   return (
     <div className="stack">
+      {order && (
+        <section className="panel order-now" aria-label="Ordem em andamento">
+          <div className="panel-head">
+            <h3>Ordem {order.code}{order.product && ` · ${order.product}`}</h3>
+            {order.status === 'pausada' && <span className="chip warn">Pausada</span>}
+            <span className="spacer" /><a className="btn link" href="#ordens">Ver ordens</a>
+          </div>
+          <OrderProgress o={order} />
+        </section>
+      )}
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
           value={fmt(prod?.produced ?? null, 0)}

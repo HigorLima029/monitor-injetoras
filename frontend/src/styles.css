@@ -489,3 +489,16 @@ textarea { resize: vertical; }
 .search input { border: 0; background: transparent; padding: 6px 0; min-width: 180px; color: inherit; }
 .search input:focus { outline: none; }
 .search:focus-within { outline: 2px solid var(--accent, #2b7bd8); outline-offset: 1px; }
+
+/* ordens de produção */
+.order-cards { display: grid; gap: 12px; }
+.order-card { border: 1px solid var(--rule); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
+.order-card header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.order-card.pausada { border-style: dashed; }
+.order-progress { display: grid; gap: 4px; }
+.order-nums { font-size: 15px; }
+.pbar { height: 10px; background: var(--rule); border-radius: 5px; overflow: hidden; }
+.pbar span { display: block; height: 100%; background: var(--good); border-radius: 5px; }
+.pbar.over span { background: var(--warning); }
+.over-text { color: var(--warning-ink); display: inline-flex; gap: 4px; align-items: center; }
+.ok-text { color: var(--good-ink); }

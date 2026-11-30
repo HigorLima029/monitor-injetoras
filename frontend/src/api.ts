@@ -252,6 +252,36 @@ export interface ParamChanges { changes: ParamChange[]; ignored: { tag: string; 
 export const setParamIgnored = (tag: string, ignored: boolean) =>
   send<{ tag: string; ignored: boolean }>('PUT', '/api/param-ignore', { tag, ignored })
 
+export type OrderStatus = 'fila' | 'andamento' | 'pausada' | 'concluida'
+export interface Order {
+  id: number
+  code: string
+  product: string
+  planned: number
+  machine_id: number
+  machine_name: string | null
+  mold_id: number | null
+  mold: { code: string; name: string; active_cavities: number } | null
+  due: number | null
+  notes: string
+  status: OrderStatus
+  produced: number
+  remaining: number
+  progress: number
+  over: number
+  created_at: number
+  started_at: number | null
+  finished_at: number | null
+  rate_per_hour: number | null
+  eta_seconds: number | null
+}
+export type OrderInput = { code: string; product: string; planned: number; machine_id: number; mold_id: number | null; due: number | null; notes: string }
+export const saveOrder = (o: OrderInput, id?: number) =>
+  id === undefined ? send<Order>('POST', '/api/orders', o) : send<Order>('PUT', `/api/orders/${id}`, o)
+export const deleteOrder = (id: number) => send<void>('DELETE', `/api/orders/${id}`)
+export const orderAction = (id: number, action: 'start' | 'pause' | 'resume' | 'finish' | 'move', direction?: number) =>
+  send<Order>('POST', `/api/orders/${id}/${action}`, action === 'move' ? { direction } : undefined)
+
 /** Busca uma URL e repete a cada `everyMs`. */
 export function usePoll<T>(url: string | null, everyMs = 30000) {
   const [data, setData] = useState<T | null>(null)
