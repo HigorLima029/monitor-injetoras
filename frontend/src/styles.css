@@ -502,3 +502,17 @@ textarea { resize: vertical; }
 .pbar.over span { background: var(--warning); }
 .over-text { color: var(--warning-ink); display: inline-flex; gap: 4px; align-items: center; }
 .ok-text { color: var(--good-ink); }
+
+/* OEE */
+.oee-card .panel-head h3 { display: inline-flex; gap: 6px; align-items: center; }
+.oee-big { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.oee-bars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.oee-bar { display: grid; gap: 4px; }
+.oee-bar-head { display: flex; justify-content: space-between; font-size: 14px; }
+.pbar.good span { background: var(--good); } .pbar.mid span { background: var(--warning); }
+.pbar.low span { background: var(--critical); } .pbar.none span { width: 0 !important; }
+.oee-big.good, .oee-num.good { color: var(--good-ink); } .oee-big.mid, .oee-num.mid { color: var(--warning-ink); }
+.oee-big.low, .oee-num.low { color: var(--critical-ink); }
+.oee-warn { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 2px; font-size: 13px; color: var(--warning-ink); }
+.oee-warn svg { vertical-align: -2px; }
+@media (max-width: 760px) { .oee-bars { grid-template-columns: 1fr; } }

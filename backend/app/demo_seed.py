@@ -69,9 +69,14 @@ def seed(storage: Storage, hours: float = 8, step: float = 30, seed_value: int =
 
 def seed_orders(store, machine_id: int) -> None:
     """Ordens de exemplo da demonstração: uma em andamento e duas na fila."""
+    from .molds import Mold
     from .orders import Order
     now = time.time()
-    a = store.add_order(Order(None, "OP-2026-0151", "Copinho 200 ml", 2000, machine_id), now=now - 7200)
+    # molde de 1 cavidade com ciclo padrão de 22 s (o simulado faz ~24 s): dá OEE na demo
+    mold = store.add_mold(Mold(None, "9000001", "Copinho 200 ml", 1, std_cycle=22.0))
+    store.mount_mold(machine_id, mold.id, now=now - 9 * 3600)
+    a = store.add_order(Order(None, "OP-2026-0151", "Copinho 200 ml", 2000, machine_id, mold_id=mold.id),
+                        now=now - 7200)
     store.start_order(a.id, now=now - 7200)
     store.add_order_pieces(machine_id, 1340)
     store.add_order(Order(None, "OP-2026-0152", "Tampa rosca 28 mm", 5000, machine_id, due=now + 2 * 86400))

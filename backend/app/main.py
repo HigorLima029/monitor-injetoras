@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settin
 from .manager import MachineManager
 from .vnc_hub import VncHub, WebSocketTransport
 from .molds import Mold
+from . import oee as oee_calc
 from .orders import RUNNING, Order
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -89,6 +91,7 @@ class MachineIn(BaseModel):
     vnc_control_password: str = ""
     notes: str = ""
     stop_min_seconds: int = 120
+    shifts: str = ""
 
 
 class MachineUpdate(BaseModel):
@@ -107,6 +110,7 @@ class MachineUpdate(BaseModel):
     vnc_control_password: str | None = None
     notes: str | None = None
     stop_min_seconds: int | None = None
+    shifts: str | None = None
     clear_vnc_view_password: bool = False
     clear_vnc_control_password: bool = False
 
@@ -172,6 +176,7 @@ class MoldIn(BaseModel):
     cavities: int = 1
     active_cavities: int | None = None
     notes: str = ""
+    std_cycle: float | None = None
 
 
 class MoldUpdate(BaseModel):
@@ -180,6 +185,7 @@ class MoldUpdate(BaseModel):
     cavities: int | None = None
     active_cavities: int | None = None
     notes: str | None = None
+    std_cycle: float | None = None
 
 
 class MountIn(BaseModel):
@@ -360,6 +366,7 @@ class ReasonIn(BaseModel):
 class ReasonUpdate(BaseModel):
     label: str | None = None
     active: bool | None = None
+    planned: bool | None = None
 
 
 @app.get("/api/stops")
@@ -425,7 +432,7 @@ def add_stop_reason(body: ReasonIn):
 @app.put("/api/stop-reasons/{code}")
 def update_stop_reason(code: str, body: ReasonUpdate):
     try:
-        return _mgr(app).store.update_reason(code, body.label, body.active)
+        return _mgr(app).store.update_reason(code, body.label, body.active, body.planned)
     except KeyError:
         raise HTTPException(404, "Motivo não encontrado")
     except ValueError as exc:
@@ -545,6 +552,63 @@ def order_action(id: int, action: str, body: OrderMove | None = None):
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     return _order_reply(o)
+
+
+# ---- OEE --------------------------------------------------------------
+def _oee_window(period: str, now: float) -> tuple[float, float, str]:
+    m = _mgr(app).machine
+    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if period == "atual":
+        shifts = oee_calc.parse_shifts(m.shifts) if m and m.shifts else []
+        cur = oee_calc.current_shift(shifts, now) if shifts else None
+        if cur:
+            return cur[0], cur[1], f"Turno {cur[2]}"
+        if shifts:  # tem turnos mas agora está fora deles: mostra o dia
+            return midnight, now, "Hoje (fora dos turnos)"
+        return midnight, now, "Hoje"
+    if period == "hoje":
+        return midnight, now, "Hoje"
+    hours = {"8h": 8, "24h": 24}.get(period)
+    if hours is None:
+        raise HTTPException(422, "período inválido (use atual, hoje, 8h ou 24h)")
+    return now - hours * 3600, now, f"Últimas {hours} h"
+
+
+@app.get("/api/oee")
+def oee(period: str = "atual"):
+    """OEE da máquina aberta: disponibilidade x desempenho x qualidade."""
+    c, mgr = _c(app), _mgr(app)
+    now = time.time()
+    start, end, label = _oee_window(period, now)
+    r = oee_calc.compute(c.storage, mgr.store, mgr.machine.id, start, end, now)
+    r["label"] = label
+    return r
+
+
+@app.get("/api/oee/daily")
+def oee_daily(days: int = Query(7, ge=1, le=31)):
+    """OEE por dia (ou por turno, se a máquina tem turnos), mais recente primeiro."""
+    c, mgr = _c(app), _mgr(app)
+    now = time.time()
+    m = mgr.machine
+    shifts = oee_calc.parse_shifts(m.shifts) if m.shifts else []
+    today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = []
+    for d in range(days):
+        day = today - timedelta(days=d)
+        windows = ([(day + timedelta(minutes=a), day + timedelta(minutes=b if b > a else b + 1440),
+                     f"{a // 60:02d}:{a % 60:02d}–{b // 60:02d}:{b % 60:02d}") for a, b in shifts]
+                   or [(day, day + timedelta(days=1), "Dia inteiro")])
+        for ws, we, lab in windows:
+            if ws.timestamp() >= now:
+                continue
+            r = oee_calc.compute(c.storage, mgr.store, m.id, ws.timestamp(), we.timestamp(), now)
+            if r["monitored_seconds"] < 60:
+                continue  # Monitor não leu essa máquina no período
+            r["day"] = day.strftime("%d/%m")
+            r["label"] = lab
+            rows.append(r)
+    return {"rows": sorted(rows, key=lambda r: -r["start"]), "shifts": m.shifts}
 
 
 # ---- histórico de parâmetros -------------------------------------------

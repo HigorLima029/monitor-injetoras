@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS machines (
     vnc_view_password TEXT NOT NULL DEFAULT '',
     vnc_control_password TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
-    stop_min_seconds INTEGER NOT NULL DEFAULT 120
+    stop_min_seconds INTEGER NOT NULL DEFAULT 120,
+    shifts TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -63,6 +64,7 @@ class Machine:
     vnc_control_password: str = ""
     notes: str = ""
     stop_min_seconds: int = 120  # parada só conta a partir deste tempo sem ciclo (micro-paradas não)
+    shifts: str = ""  # turnos "06:00-14:00, 14:00-22:00"; vazio = dia inteiro (OEE)
 
     @property
     def profile(self) -> str:
@@ -111,6 +113,9 @@ def _validate(m: Machine) -> None:
     s = m.stop_min_seconds
     if not isinstance(s, int) or isinstance(s, bool) or not 30 <= s <= 24 * 3600:
         raise ValueError("tempo mínimo de parada deve ficar entre 30 s e 24 h")
+    from .oee import parse_shifts
+    m.shifts = ", ".join(x.strip() for x in (m.shifts or "").replace(";", ",").split(",") if x.strip())
+    parse_shifts(m.shifts)  # levanta ValueError com a mensagem do turno errado
 
 
 def _row_to_machine(row: sqlite3.Row | tuple) -> Machine:
@@ -126,10 +131,20 @@ class MachineStore(MoldMixin, ReasonMixin, OrderMixin):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.executescript(SCHEMA + MOLD_SCHEMA + REASON_SCHEMA + ORDER_SCHEMA)
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(machines)")}
-        if "stop_min_seconds" not in cols:  # banco criado antes das paradas
-            self._conn.execute("ALTER TABLE machines ADD COLUMN stop_min_seconds INTEGER NOT NULL DEFAULT 120")
-            self._conn.commit()
+        # bancos criados antes de cada recurso ganham as colunas novas
+        for table, col, ddl in (
+            ("machines", "stop_min_seconds", "INTEGER NOT NULL DEFAULT 120"),
+            ("machines", "shifts", "TEXT NOT NULL DEFAULT ''"),
+            ("molds", "std_cycle", "REAL"),
+            ("mold_mounts", "std_cycle", "REAL"),
+            ("stop_reasons", "planned", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                if table == "stop_reasons":
+                    self._conn.execute("UPDATE stop_reasons SET planned=1 WHERE code IN ('intervalo','manutencao','desligada')")
+        self._conn.commit()
         self._lock = threading.Lock()
         self.seed_reasons()
 

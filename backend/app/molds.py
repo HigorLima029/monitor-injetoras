@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS molds (
     name TEXT NOT NULL DEFAULT '',
     cavities INTEGER NOT NULL DEFAULT 1,
     active_cavities INTEGER NOT NULL DEFAULT 1,
-    notes TEXT NOT NULL DEFAULT ''
+    notes TEXT NOT NULL DEFAULT '',
+    std_cycle REAL
 );
 CREATE TABLE IF NOT EXISTS mold_mounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -28,7 +29,8 @@ CREATE TABLE IF NOT EXISTS mold_mounts (
     mold_name TEXT NOT NULL DEFAULT '',
     active_cavities INTEGER NOT NULL,
     mounted_at REAL NOT NULL,
-    removed_at REAL
+    removed_at REAL,
+    std_cycle REAL
 );
 CREATE INDEX IF NOT EXISTS ix_mounts_machine ON mold_mounts(machine_id, mounted_at);
 """
@@ -42,12 +44,13 @@ class Mold:
     cavities: int = 1
     active_cavities: int | None = None  # None = todas as cavidades
     notes: str = ""
+    std_cycle: float | None = None  # ciclo padrão (s) que o molde deveria fazer — base do desempenho/OEE
 
     def public(self) -> dict:
         return asdict(self)
 
 
-_MOLD_FIELDS = ("code", "name", "cavities", "active_cavities", "notes")
+_MOLD_FIELDS = ("code", "name", "cavities", "active_cavities", "notes", "std_cycle")
 
 
 def _int(v, nome: str) -> int:
@@ -68,32 +71,37 @@ def _validate_mold(m: Mold) -> Mold:
     if not 1 <= act <= cav:
         raise ValueError("cavidades ativas deve ficar entre 1 e o total de cavidades")
     m.active_cavities = act
+    if m.std_cycle is not None:
+        if isinstance(m.std_cycle, bool) or not isinstance(m.std_cycle, (int, float)) or not 0.5 <= m.std_cycle <= 3600:
+            raise ValueError("ciclo padrão deve ficar entre 0,5 e 3600 segundos")
+        m.std_cycle = float(m.std_cycle)
     return m
 
 
 def _mount_dict(row) -> dict:
     keys = ("id", "machine_id", "mold_id", "mold_code", "mold_name", "active_cavities",
-            "mounted_at", "removed_at")
+            "mounted_at", "removed_at", "std_cycle")
     return dict(zip(keys, row))
 
 
 class MoldMixin:
     """Métodos de moldes para o MachineStore (mesma conexão e mesma trava)."""
 
-    _MOUNT_COLS = "id, machine_id, mold_id, mold_code, mold_name, active_cavities, mounted_at, removed_at"
+    _MOUNT_COLS = "id, machine_id, mold_id, mold_code, mold_name, active_cavities, mounted_at, removed_at, std_cycle"
+    _MOLD_COLS = "id, code, name, cavities, active_cavities, notes, std_cycle"
 
     # ---- moldes ---------------------------------------------------------
     def list_molds(self) -> list[Mold]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, code, name, cavities, active_cavities, notes FROM molds ORDER BY code"
+                f"SELECT {self._MOLD_COLS} FROM molds ORDER BY code"
             ).fetchall()
         return [Mold(*r) for r in rows]
 
     def get_mold(self, id: int) -> Mold | None:
         with self._lock:
             r = self._conn.execute(
-                "SELECT id, code, name, cavities, active_cavities, notes FROM molds WHERE id=?", (id,)
+                f"SELECT {self._MOLD_COLS} FROM molds WHERE id=?", (id,)
             ).fetchone()
         return Mold(*r) if r else None
 
@@ -102,8 +110,8 @@ class MoldMixin:
         try:
             with self._lock, self._conn:
                 cur = self._conn.execute(
-                    "INSERT INTO molds(code, name, cavities, active_cavities, notes) VALUES (?,?,?,?,?)",
-                    (m.code, m.name, m.cavities, m.active_cavities, m.notes or ""),
+                    "INSERT INTO molds(code, name, cavities, active_cavities, notes, std_cycle) VALUES (?,?,?,?,?,?)",
+                    (m.code, m.name, m.cavities, m.active_cavities, m.notes or "", m.std_cycle),
                 )
         except Exception as exc:
             if "UNIQUE" in str(exc):
@@ -122,8 +130,8 @@ class MoldMixin:
         try:
             with self._lock, self._conn:
                 self._conn.execute(
-                    "UPDATE molds SET code=?, name=?, cavities=?, active_cavities=?, notes=? WHERE id=?",
-                    (new.code, new.name, new.cavities, new.active_cavities, new.notes or "", id),
+                    "UPDATE molds SET code=?, name=?, cavities=?, active_cavities=?, notes=?, std_cycle=? WHERE id=?",
+                    (new.code, new.name, new.cavities, new.active_cavities, new.notes or "", new.std_cycle, id),
                 )
         except Exception as exc:
             if "UNIQUE" in str(exc):
@@ -131,7 +139,8 @@ class MoldMixin:
             raise
         # Molde montado mudou de cavidades ativas (ex.: cavidade tampada): fecha a montagem e
         # abre outra, para o histórico mostrar a partir de quando valeu o número novo.
-        if (new.active_cavities, new.code, new.name) != (cur.active_cavities, cur.code, cur.name):
+        if (new.active_cavities, new.code, new.name, new.std_cycle) != (
+                cur.active_cavities, cur.code, cur.name, cur.std_cycle):
             for machine_id in self._machines_with_mold(id):
                 self._remount(machine_id, new, now)
         return new
@@ -174,8 +183,8 @@ class MoldMixin:
             if mold is not None:
                 self._conn.execute(
                     "INSERT INTO mold_mounts(machine_id, mold_id, mold_code, mold_name, active_cavities, "
-                    "mounted_at) VALUES (?,?,?,?,?,?)",
-                    (machine_id, mold.id, mold.code, mold.name, mold.active_cavities, now),
+                    "mounted_at, std_cycle) VALUES (?,?,?,?,?,?,?)",
+                    (machine_id, mold.id, mold.code, mold.name, mold.active_cavities, now, mold.std_cycle),
                 )
 
     def mount_mold(self, machine_id: int, mold_id: int | None, now: float | None = None) -> dict | None:
