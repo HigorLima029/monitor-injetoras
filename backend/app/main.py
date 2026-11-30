@@ -21,6 +21,7 @@ from .manager import MachineManager
 from .vnc_hub import VncHub, WebSocketTransport
 from .molds import Mold
 from . import oee as oee_calc
+from . import reports
 from .orders import RUNNING, Order
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -609,6 +610,46 @@ def oee_daily(days: int = Query(7, ge=1, le=31)):
             r["label"] = lab
             rows.append(r)
     return {"rows": sorted(rows, key=lambda r: -r["start"]), "shifts": m.shifts}
+
+
+# ---- exportar relatórios -------------------------------------------------
+_MEDIA = {"csv": "text/csv; charset=utf-8",
+          "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "pdf": "application/pdf"}
+_FULL = ["resumo", "oee", "producao", "motivos", "paradas", "ordens", "parametros", "alarmes"]
+
+
+def _slug(text: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-") or "maquina"
+
+
+@app.get("/api/export")
+def export(kind: str = "completo", format: str = "xlsx", hours: float = Query(24, ge=1, le=24 * 31)):
+    """Baixa um relatório da máquina aberta: um tipo (CSV/Excel/PDF) ou o completo (Excel/PDF)."""
+    c, mgr = _c(app), _mgr(app)
+    if format not in _MEDIA:
+        raise HTTPException(422, "formato inválido (use csv, xlsx ou pdf)")
+    kinds = _FULL if kind == "completo" else [kind]
+    if any(k not in reports.KINDS for k in kinds):
+        raise HTTPException(404, "relatório desconhecido")
+    if kind == "completo" and format == "csv":
+        raise HTTPException(422, "o relatório completo sai em Excel ou PDF; para CSV escolha um relatório")
+    end = time.time()
+    start = end - hours * 3600
+    m = mgr.machine
+    tables = [reports.build(k, c.storage, mgr.store, m, start, end, _pieces_per_bucket) for k in kinds]
+    period = f"{reports._dt(start)} a {reports._dt(end)}"
+    if format == "csv":
+        body = reports.to_csv(tables[0])
+    elif format == "xlsx":
+        body = reports.to_xlsx(tables)
+    else:
+        body = reports.to_pdf(m.name, f"{m.client} · {period}", tables)
+    name = f"relatorio_{_slug(m.name)}_{kind}_{datetime.fromtimestamp(end):%Y%m%d-%H%M}.{format}"
+    return Response(body, media_type=_MEDIA[format], headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---- histórico de parâmetros -------------------------------------------
