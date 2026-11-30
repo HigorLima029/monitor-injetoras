@@ -3,9 +3,9 @@ import { useState, type FormEvent } from 'react'
 import { ApiError, deleteMold, saveMold, usePoll } from './api'
 import type { Mold } from './api'
 
-interface Draft { code: string; name: string; cavities: string; active: string; notes: string }
+interface Draft { code: string; name: string; cavities: string; active: string; notes: string; std: string }
 
-const EMPTY: Draft = { code: '', name: '', cavities: '1', active: '', notes: '' }
+const EMPTY: Draft = { code: '', name: '', cavities: '1', active: '', notes: '', std: '' }
 
 const isInt = (v: string, min: number, max: number) => /^\d+$/.test(v) && +v >= min && +v <= max
 
@@ -14,6 +14,8 @@ function validate(d: Draft): Partial<Record<keyof Draft, string>> {
   if (!d.code.trim()) e.code = 'Informe o código do molde.'
   if (!isInt(d.cavities, 1, 512)) e.cavities = 'Use um número de 1 a 512.'
   else if (d.active !== '' && !isInt(d.active, 1, +d.cavities)) e.active = `Use um número de 1 a ${d.cavities}.`
+  const std = Number(d.std.replace(',', '.'))
+  if (d.std.trim() !== '' && !(std >= 0.5 && std <= 3600)) e.std = 'Use de 0,5 a 3600 segundos.'
   return e
 }
 
@@ -58,7 +60,7 @@ export function MoldsPage() {
               <table>
                 <thead>
                   <tr><th scope="col">Código</th><th scope="col">Nome</th><th scope="col" className="num">Cavidades</th>
-                    <th scope="col" className="num">Ativas</th><th scope="col">Montado em</th><th scope="col">Ações</th></tr>
+                    <th scope="col" className="num">Ativas</th><th scope="col" className="num">Ciclo padrão</th><th scope="col">Montado em</th><th scope="col">Ações</th></tr>
                 </thead>
                 <tbody>
                   {data.molds.map((m) => (
@@ -67,6 +69,7 @@ export function MoldsPage() {
                       <td>{m.name || <span className="muted">—</span>}</td>
                       <td className="num">{m.cavities}</td>
                       <td className="num">{m.active_cavities}{m.active_cavities < m.cavities && <span className="muted"> ({m.cavities - m.active_cavities} tampada{m.cavities - m.active_cavities > 1 ? 's' : ''})</span>}</td>
+                      <td className="num">{m.std_cycle != null ? `${m.std_cycle.toLocaleString('pt-BR')} s` : <span className="muted">—</span>}</td>
                       <td>{m.mounted_on ? m.mounted_on.machine_name : <span className="muted">Nenhuma</span>}</td>
                       <td>
                         <span className="form-actions">
@@ -103,7 +106,8 @@ export function MoldsPage() {
 
 function MoldForm({ mold, onClose, onSaved }: { mold: Mold | null; onClose: () => void; onSaved: () => void }) {
   const [d, setD] = useState<Draft>(mold
-    ? { code: mold.code, name: mold.name, cavities: String(mold.cavities), active: String(mold.active_cavities), notes: mold.notes }
+    ? { code: mold.code, name: mold.name, cavities: String(mold.cavities), active: String(mold.active_cavities), notes: mold.notes,
+        std: mold.std_cycle != null ? String(mold.std_cycle).replace('.', ',') : '' }
     : EMPTY)
   const [touched, setTouched] = useState<Partial<Record<keyof Draft, boolean>>>({})
   const [busy, setBusy] = useState(false)
@@ -115,12 +119,13 @@ function MoldForm({ mold, onClose, onSaved }: { mold: Mold | null; onClose: () =
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (Object.keys(v).length) { setTouched({ code: true, cavities: true, active: true }); return }
+    if (Object.keys(v).length) { setTouched({ code: true, cavities: true, active: true, std: true }); return }
     setBusy(true); setErrs([])
     try {
       // cavidades ativas em branco = todas
       await saveMold({ code: d.code.trim(), name: d.name.trim(), cavities: +d.cavities,
-        active_cavities: d.active === '' ? +d.cavities : +d.active, notes: d.notes }, mold?.id)
+        active_cavities: d.active === '' ? +d.cavities : +d.active, notes: d.notes,
+        std_cycle: d.std.trim() === '' ? null : Number(d.std.replace(',', '.')) }, mold?.id)
       onSaved()
     } catch (err) {
       setErrs(err instanceof ApiError ? err.messages : [String(err)])
@@ -143,6 +148,7 @@ function MoldForm({ mold, onClose, onSaved }: { mold: Mold | null; onClose: () =
       {field('name', 'Nome', 'Ex.: Copinho 200 ml')}
       {field('cavities', 'Cavidades', 'Quantas peças o molde faz por ciclo.', 'numeric')}
       {field('active', 'Cavidades ativas', 'Em branco = todas. Diminua se alguma cavidade estiver tampada.', 'numeric')}
+      {field('std', 'Ciclo padrão (segundos)', 'Tempo de ciclo que o molde deveria fazer (o aprovado). Base do desempenho no OEE.')}
       {mold?.mounted_on && d.active !== String(mold.active_cavities) && (
         <p className="field-hint">O molde está montado em {mold.mounted_on.machine_name}: a contagem nova vale a partir de agora e fica no histórico de trocas.</p>
       )}

@@ -6,6 +6,7 @@ import { BucketBars, mergeSeries, TrendChart } from './components/charts'
 import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './components/widgets'
 import { dateTime, duration, fmt, fmtValue } from './format'
 import { OrderProgress } from './OrdersPage'
+import { OeeCard, OeeTable } from './OeeCard'
 import type { Tokens } from './theme'
 
 export interface PageProps {
@@ -59,6 +60,7 @@ export function Overview({ info, live, tokens }: PageProps) {
           <OrderProgress o={order} />
         </section>
       )}
+      <OeeCard />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
           value={fmt(prod?.produced ?? null, 0)}
@@ -240,6 +242,7 @@ export function ProductionPage({ live, tokens }: PageProps) {
             lines={[{ key: 'InjectEndLastPos', label: 'Colchão', color: tokens['series-1'] }]} />
         </section>
       </div>
+      <OeeTable />
     </div>
   )
 }

@@ -25,13 +25,16 @@ DEFAULT_REASONS: list[tuple[str, str]] = [
     ("outro", "Outro"),
 ]
 OTHER = "outro"
+# paradas planejadas: saem do tempo planejado do OEE (não contam contra a disponibilidade)
+DEFAULT_PLANNED = {"intervalo", "manutencao", "desligada"}
 
 REASON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS stop_reasons (
     code TEXT PRIMARY KEY,
     label TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
-    sort INTEGER NOT NULL DEFAULT 0
+    sort INTEGER NOT NULL DEFAULT 0,
+    planned INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -61,17 +64,20 @@ class ReasonMixin:
         with self._lock, self._conn:
             for i, (code, label) in enumerate(DEFAULT_REASONS):
                 self._conn.execute(
-                    "INSERT OR IGNORE INTO stop_reasons(code, label, active, sort) VALUES (?,?,1,?)",
-                    (code, label, i * 10),
+                    "INSERT OR IGNORE INTO stop_reasons(code, label, active, sort, planned) VALUES (?,?,1,?,?)",
+                    (code, label, i * 10, int(code in DEFAULT_PLANNED)),
                 )
 
     def list_reasons(self, only_active: bool = False) -> list[dict]:
-        sql = "SELECT code, label, active, sort FROM stop_reasons"
+        sql = "SELECT code, label, active, sort, planned FROM stop_reasons"
         if only_active:
             sql += " WHERE active=1"
         with self._lock:
             rows = self._conn.execute(sql + " ORDER BY sort, label").fetchall()
-        return [{"code": c, "label": l, "active": bool(a), "sort": s} for c, l, a, s in rows]
+        return [{"code": c, "label": l, "active": bool(a), "sort": s, "planned": bool(p)} for c, l, a, s, p in rows]
+
+    def planned_reason_codes(self) -> set[str]:
+        return {r["code"] for r in self.list_reasons() if r["planned"]}
 
     def reason_labels(self) -> dict[str, str]:
         return {r["code"]: r["label"] for r in self.list_reasons()}
@@ -97,7 +103,8 @@ class ReasonMixin:
             )
         return {"code": code, "label": label, "active": True}
 
-    def update_reason(self, code: str, label: str | None = None, active: bool | None = None) -> dict:
+    def update_reason(self, code: str, label: str | None = None, active: bool | None = None,
+                      planned: bool | None = None) -> dict:
         cur = {r["code"]: r for r in self.list_reasons()}.get(code)
         if cur is None:
             raise KeyError(code)
@@ -111,8 +118,9 @@ class ReasonMixin:
                 raise ValueError("já existe um motivo com esse nome")
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE stop_reasons SET label=COALESCE(?, label), active=COALESCE(?, active) WHERE code=?",
-                (label, None if active is None else int(active), code),
+                "UPDATE stop_reasons SET label=COALESCE(?, label), active=COALESCE(?, active), "
+                "planned=COALESCE(?, planned) WHERE code=?",
+                (label, None if active is None else int(active), None if planned is None else int(planned), code),
             )
         return {r["code"]: r for r in self.list_reasons()}[code]
 

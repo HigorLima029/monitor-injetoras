@@ -158,7 +158,8 @@ function ReasonsEditor({ reasons, onChanged }: { reasons: StopReason[]; onChange
 
   return (
     <div className="stack">
-      <p className="muted small" style={{ margin: 0 }}>A lista já vem pronta. Desativar esconde o motivo das paradas novas, mas mantém nas antigas.</p>
+      <p className="muted small" style={{ margin: 0 }}>A lista já vem pronta. Desativar esconde o motivo das paradas novas, mas mantém nas antigas.
+        Parada <b>planejada</b> (intervalo, preventiva, máquina desligada) não conta contra a disponibilidade no OEE.</p>
       <ul className="reason-list">
         {reasons.map((r) => (
           <li key={r.code} className={r.active ? '' : 'muted'}>
@@ -172,6 +173,9 @@ function ReasonsEditor({ reasons, onChanged }: { reasons: StopReason[]; onChange
               <>
                 <span>{r.label}{!r.active && ' (desativado)'}</span>
                 <span className="spacer" />
+                <label className="check small" title="Parada planejada não conta contra a disponibilidade no OEE">
+                  <input type="checkbox" checked={r.planned} onChange={(e) => run(() => updateStopReason(r.code, { planned: e.target.checked }))} />Planejada
+                </label>
                 <button className="btn link" onClick={() => setRenaming({ code: r.code, label: r.label })}>Renomear</button>
                 {r.code !== 'outro' && (
                   <button className="btn link" onClick={() => run(() => updateStopReason(r.code, { active: !r.active }))}>

@@ -49,6 +49,7 @@ export interface Machine {
   vnc_port: number
   notes: string
   stop_min_seconds: number
+  shifts: string
   has_view_password: boolean
   has_control_password: boolean
   profile: 'chy' | 'em63' | 'ads' | 'inovance'
@@ -65,6 +66,7 @@ export interface Mold {
   cavities: number
   active_cavities: number
   notes: string
+  std_cycle: number | null
   mounted_on?: { machine_id: number; machine_name: string } | null
 }
 
@@ -80,7 +82,7 @@ export interface MoldMount {
   removed_at: number | null
 }
 
-export type MoldInput = { code: string; name: string; cavities: number; active_cavities?: number | null; notes: string }
+export type MoldInput = { code: string; name: string; cavities: number; active_cavities?: number | null; notes: string; std_cycle: number | null }
 
 /**
  * Campos enviados ao cadastrar/editar; senha em branco = não enviar (o servidor mantém a atual).
@@ -231,7 +233,7 @@ export interface Stop {
   note: string
 }
 
-export interface StopReason { code: string; label: string; active: boolean }
+export interface StopReason { code: string; label: string; active: boolean; planned: boolean }
 
 export interface Stops {
   since: number
@@ -244,7 +246,7 @@ export interface Stops {
 export const classifyStop = (id: number, reason: string | null, note: string) =>
   send<Stop>('PUT', `/api/stops/${id}`, { reason, note })
 export const addStopReason = (label: string) => send<StopReason>('POST', '/api/stop-reasons', { label })
-export const updateStopReason = (code: string, changes: { label?: string; active?: boolean }) =>
+export const updateStopReason = (code: string, changes: { label?: string; active?: boolean; planned?: boolean }) =>
   send<StopReason>('PUT', `/api/stop-reasons/${code}`, changes)
 
 export interface ParamChange { id: number; ts: number; tag: string; label: string; old: string | null; new: string | null }
@@ -281,6 +283,15 @@ export const saveOrder = (o: OrderInput, id?: number) =>
 export const deleteOrder = (id: number) => send<void>('DELETE', `/api/orders/${id}`)
 export const orderAction = (id: number, action: 'start' | 'pause' | 'resume' | 'finish' | 'move', direction?: number) =>
   send<Order>('POST', `/api/orders/${id}/${action}`, action === 'move' ? { direction } : undefined)
+
+export interface Oee {
+  start: number; end: number; label: string
+  availability: number | null; performance: number | null; quality: number | null; oee: number | null
+  monitored_seconds: number; planned_seconds: number; planned_stop_seconds: number; unplanned_stop_seconds: number
+  no_comm_seconds: number; run_seconds: number; cycles: number; ideal_seconds: number; pieces: number; bad: number
+  warnings: string[]
+  day?: string
+}
 
 /** Busca uma URL e repete a cada `everyMs`. */
 export function usePoll<T>(url: string | null, everyMs = 30000) {

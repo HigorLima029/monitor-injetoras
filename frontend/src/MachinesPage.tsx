@@ -32,12 +32,13 @@ interface Draft {
   clear_control: boolean
   notes: string
   stop_min: string
+  shifts: string
 }
 
 const EMPTY: Draft = {
   client: 'Chen Hsong', name: '', kind: 'chy', host: '', opcua_port: '4840', namespace: '',
   ams_net_id: '', ads_port: '801', vnc_enabled: false, vnc_port: '5900',
-  vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: '', stop_min: '2',
+  vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: '', stop_min: '2', shifts: '',
 }
 
 function draftOf(m: Machine): Draft {
@@ -46,7 +47,7 @@ function draftOf(m: Machine): Draft {
     namespace: m.namespace === null ? '' : String(m.namespace), ams_net_id: m.ams_net_id,
     ads_port: String(m.ads_port), vnc_enabled: m.vnc_enabled, vnc_port: String(m.vnc_port),
     vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: m.notes,
-    stop_min: String(+(m.stop_min_seconds / 60).toFixed(1)),
+    stop_min: String(+(m.stop_min_seconds / 60).toFixed(1)), shifts: m.shifts ?? '',
   }
 }
 
@@ -82,6 +83,8 @@ function validate(d: Draft): Partial<Record<keyof Draft, string>> {
   if (opc && d.vnc_enabled && !isPort(d.vnc_port)) e.vnc_port = 'Use um número de 1 a 65535.'
   const min = Number(d.stop_min.replace(',', '.'))
   if (!(min >= 0.5 && min <= 1440)) e.stop_min = 'Use de 0,5 a 1440 minutos.'
+  const badShift = d.shifts.split(/[,;]/).map((x) => x.trim()).filter(Boolean).find((x) => !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(x))
+  if (badShift) e.shifts = `Turno "${badShift}" inválido: use HH:MM-HH:MM separados por vírgula.`
   return e
 }
 
@@ -95,6 +98,7 @@ function toInput(d: Draft, orig: Draft | null): MachineInput {
   const body: MachineInput = {}
   const base = (['client', 'name', 'kind', 'host', 'notes'] as const)
   for (const k of base) if (!orig || orig[k] !== d[k]) body[k] = d[k].trim() as never
+  if (!orig || orig.shifts !== d.shifts) body.shifts = d.shifts.trim()
   if (!orig || orig.stop_min !== d.stop_min) body.stop_min_seconds = Math.round(Number(d.stop_min.replace(',', '.')) * 60)
   if (isOpc(d.kind)) {
     if (changed('opcua_port')) body.opcua_port = +d.opcua_port
@@ -385,6 +389,14 @@ function MachineForm({ machine, clients, onClose, onSaved }: {
           )}
         </fieldset>
       )}
+
+      <label className="field">
+        Turnos (para o OEE)
+        <input value={d.shifts} onChange={(e) => set('shifts', e.target.value)} onBlur={blur('shifts')}
+          placeholder="06:00-14:00, 14:00-22:00, 22:00-06:00" aria-invalid={err('shifts') ? true : undefined} />
+        {err('shifts') ? <span className="field-error">{err('shifts')}</span>
+          : <span className="field-hint">Em branco = o OEE é calculado pelo dia inteiro. Cada cliente tem os seus.</span>}
+      </label>
 
       <label className="field">
         Contar parada a partir de (minutos)
