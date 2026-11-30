@@ -87,7 +87,8 @@ class MachineManager:
             store, mid = self.store, m.id
             return Collector(source, storage, s.poll_seconds, s.full_poll_seconds, s.retention_days,
                              cavities=lambda: store.active_cavities(mid),
-                             stop_min_seconds=lambda: (store.get(mid) or m).stop_min_seconds)
+                             stop_min_seconds=lambda: (store.get(mid) or m).stop_min_seconds,
+                             on_pieces=lambda n: store.add_order_pieces(mid, n))
         except Exception:
             storage.close()
             raise

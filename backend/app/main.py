@@ -19,6 +19,7 @@ from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settin
 from .manager import MachineManager
 from .vnc_hub import VncHub, WebSocketTransport
 from .molds import Mold
+from .orders import RUNNING, Order
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -429,6 +430,121 @@ def update_stop_reason(code: str, body: ReasonUpdate):
         raise HTTPException(404, "Motivo não encontrado")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+# ---- ordens de produção ------------------------------------------------
+class OrderIn(BaseModel):
+    code: str
+    product: str = ""
+    planned: int
+    machine_id: int
+    mold_id: int | None = None
+    due: float | None = None
+    notes: str = ""
+
+
+class OrderUpdate(BaseModel):
+    code: str | None = None
+    product: str | None = None
+    planned: int | None = None
+    machine_id: int | None = None
+    mold_id: int | None = None
+    due: float | None = None
+    notes: str | None = None
+
+
+class OrderMove(BaseModel):
+    direction: int  # -1 sobe, +1 desce
+
+
+def _order_public(o: Order, names: dict, molds: dict) -> dict:
+    d = o.public()
+    d["machine_name"] = names.get(o.machine_id)
+    m = molds.get(o.mold_id)
+    d["mold"] = {"code": m.code, "name": m.name, "active_cavities": m.active_cavities} if m else None
+    d["rate_per_hour"] = d["eta_seconds"] = None
+    mgr = _mgr(app)
+    # ritmo pela produção da última hora (só da máquina que está sendo lida agora)
+    if o.status == RUNNING and mgr.collector and mgr.machine and mgr.machine.id == o.machine_id:
+        now = time.time()
+        per = _pieces_per_bucket(mgr.collector.storage, now - 3600, 3600)
+        rate = sum(v for _, v in per)
+        if rate > 0:
+            d["rate_per_hour"] = round(rate)
+            if d["remaining"]:
+                d["eta_seconds"] = round(d["remaining"] / rate * 3600)
+    return d
+
+
+def _order_or_404(id: int) -> Order:
+    o = _mgr(app).store.get_order(id)
+    if o is None:
+        raise HTTPException(404, "Ordem não encontrada")
+    return o
+
+
+def _order_reply(o: Order) -> dict:
+    store = _mgr(app).store
+    return _order_public(o, {m.id: m.name for m in store.list()}, {x.id: x for x in store.list_molds()})
+
+
+@app.get("/api/orders")
+def list_orders(machine_id: int | None = None):
+    store = _mgr(app).store
+    names = {m.id: m.name for m in store.list()}
+    molds = {x.id: x for x in store.list_molds()}
+    return {"orders": [_order_public(o, names, molds) for o in store.list_orders(machine_id)]}
+
+
+@app.post("/api/orders", status_code=201)
+def add_order(body: OrderIn):
+    try:
+        return _order_reply(_mgr(app).store.add_order(Order(None, **body.model_dump())))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@app.put("/api/orders/{id}")
+def update_order(id: int, body: OrderUpdate):
+    _order_or_404(id)
+    changes = body.model_dump(exclude_unset=True)
+    for k in ("code", "planned", "machine_id"):
+        if k in changes and changes[k] is None:
+            raise HTTPException(422, f"{k} não pode ficar vazio")
+    try:
+        return _order_reply(_mgr(app).store.update_order(id, changes))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@app.delete("/api/orders/{id}", status_code=204)
+def delete_order(id: int):
+    _order_or_404(id)
+    try:
+        _mgr(app).store.delete_order(id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return Response(status_code=204)
+
+
+@app.post("/api/orders/{id}/{action}")
+def order_action(id: int, action: str, body: OrderMove | None = None):
+    _order_or_404(id)
+    store = _mgr(app).store
+    ops = {"start": store.start_order, "pause": store.pause_order, "resume": store.resume_order,
+           "finish": store.finish_order}
+    try:
+        if action == "move":
+            if body is None:
+                raise HTTPException(422, "informe a direção")
+            o = store.move_order(id, body.direction)
+        elif action in ops:
+            o = ops[action](id)
+        else:
+            raise HTTPException(404, "ação desconhecida")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return _order_reply(o)
 
 
 # ---- histórico de parâmetros -------------------------------------------

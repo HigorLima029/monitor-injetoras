@@ -27,7 +27,8 @@ class Collector:
     def __init__(self, source: Source, storage: Storage, poll_seconds: float = 5,
                  full_poll_seconds: float = 60, retention_days: int = 7, read_timeout: float = 20,
                  cavities: Callable[[], int] | None = None,
-                 stop_min_seconds: Callable[[], float] | None = None):
+                 stop_min_seconds: Callable[[], float] | None = None,
+                 on_pieces: Callable[[float], None] | None = None):
         self.source = source
         self.storage = storage
         self.poll_seconds = poll_seconds
@@ -48,6 +49,7 @@ class Collector:
         # acumulado aqui (e guardado como PieceCount), para a troca de molde não mudar o passado.
         self.cavities = cavities or (lambda: 1)
         self.piece_count: float = storage.last_value(PIECE_TAG) or 0.0
+        self.on_pieces = on_pieces  # peças novas -> ordem de produção em andamento
         self.reads = 0
         # paradas: começam quando o contador fica parado mais que o tempo mínimo da máquina
         self.stops = StopTracker(storage, stop_min_seconds or (lambda: 120))
@@ -167,6 +169,11 @@ class Collector:
                     log.exception("não deu para ler as cavidades do molde")
                     cav = 1
                 self.piece_count += step * cav
+                if self.on_pieces:
+                    try:
+                        self.on_pieces(step * cav)
+                    except Exception:  # ordem nunca derruba a leitura
+                        log.exception("não deu para somar as peças na ordem")
             values = {**values, PIECE_TAG: self.piece_count}
             self.values[PIECE_TAG] = self.piece_count
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .molds import MOLD_SCHEMA, MoldMixin
+from .orders import ORDER_SCHEMA, OrderMixin
 from .stops import REASON_SCHEMA, ReasonMixin
 
 log = logging.getLogger(__name__)
@@ -119,12 +120,12 @@ def _row_to_machine(row: sqlite3.Row | tuple) -> Machine:
     return Machine(**d)
 
 
-class MachineStore(MoldMixin, ReasonMixin):
+class MachineStore(MoldMixin, ReasonMixin, OrderMixin):
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._conn.executescript(SCHEMA + MOLD_SCHEMA + REASON_SCHEMA)
+        self._conn.executescript(SCHEMA + MOLD_SCHEMA + REASON_SCHEMA + ORDER_SCHEMA)
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(machines)")}
         if "stop_min_seconds" not in cols:  # banco criado antes das paradas
             self._conn.execute("ALTER TABLE machines ADD COLUMN stop_min_seconds INTEGER NOT NULL DEFAULT 120")
@@ -250,6 +251,12 @@ def seed_from_settings(store: MachineStore, settings, machines_dir: str) -> None
                     shutil.copy2(src, dst)
         except Exception:  # cópia do histórico nunca bloqueia a inicialização
             log.exception("falha ao migrar histórico da máquina %s", created.id)
+        if getattr(settings, "simulate", False) and created.kind == "demo":
+            try:  # demonstração: já abre com ordens de exemplo
+                from .demo_seed import seed_orders
+                seed_orders(store, created.id)
+            except Exception:
+                log.exception("falha ao criar as ordens de exemplo")
 
 
 def _seed_machine(store: MachineStore, settings) -> Machine:

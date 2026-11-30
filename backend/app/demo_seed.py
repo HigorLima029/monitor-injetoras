@@ -67,6 +67,17 @@ def seed(storage: Storage, hours: float = 8, step: float = 30, seed_value: int =
     storage.add_param_changes(start + 6.8 * 3600, [("CoolTime", 12.0, 10.5)])
 
 
+def seed_orders(store, machine_id: int) -> None:
+    """Ordens de exemplo da demonstração: uma em andamento e duas na fila."""
+    from .orders import Order
+    now = time.time()
+    a = store.add_order(Order(None, "OP-2026-0151", "Copinho 200 ml", 2000, machine_id), now=now - 7200)
+    store.start_order(a.id, now=now - 7200)
+    store.add_order_pieces(machine_id, 1340)
+    store.add_order(Order(None, "OP-2026-0152", "Tampa rosca 28 mm", 5000, machine_id, due=now + 2 * 86400))
+    store.add_order(Order(None, "OP-2026-0153", "Copinho 200 ml", 1500, machine_id))
+
+
 if __name__ == "__main__":
     hours = float(sys.argv[1]) if len(sys.argv) > 1 else 8
     s = Storage(settings.db_path)
