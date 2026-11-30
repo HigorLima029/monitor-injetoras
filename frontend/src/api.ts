@@ -247,6 +247,11 @@ export const addStopReason = (label: string) => send<StopReason>('POST', '/api/s
 export const updateStopReason = (code: string, changes: { label?: string; active?: boolean }) =>
   send<StopReason>('PUT', `/api/stop-reasons/${code}`, changes)
 
+export interface ParamChange { id: number; ts: number; tag: string; label: string; old: string | null; new: string | null }
+export interface ParamChanges { changes: ParamChange[]; ignored: { tag: string; label: string }[] }
+export const setParamIgnored = (tag: string, ignored: boolean) =>
+  send<{ tag: string; ignored: boolean }>('PUT', '/api/param-ignore', { tag, ignored })
+
 /** Busca uma URL e repete a cada `everyMs`. */
 export function usePoll<T>(url: string | null, everyMs = 30000) {
   const [data, setData] = useState<T | null>(null)
