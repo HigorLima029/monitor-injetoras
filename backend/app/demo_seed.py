@@ -61,6 +61,10 @@ def seed(storage: Storage, hours: float = 8, step: float = 30, seed_value: int =
             storage.start_stop(a, "falha", alarm_label(tag), ended=b)
         else:
             storage.start_stop(a, ended=b)
+    # ajustes de parâmetros da demonstração (antes -> depois)
+    storage.add_param_changes(start + 2.5 * 3600 + 120, [("BackPress", 8.0, 10.0)])
+    storage.add_param_changes(start + 5.5 * 3600, [("TempZ3", 245.0, 250.0), ("Hold1Pres", 60.0, 65.0)])
+    storage.add_param_changes(start + 6.8 * 3600, [("CoolTime", 12.0, 10.5)])
 
 
 if __name__ == "__main__":

@@ -431,6 +431,37 @@ def update_stop_reason(code: str, body: ReasonUpdate):
         raise HTTPException(422, str(exc))
 
 
+# ---- histórico de parâmetros -------------------------------------------
+class ParamIgnore(BaseModel):
+    tag: str
+    ignored: bool = True
+
+
+def _param_label(tag: str) -> str:
+    meta = KPI_META.get(tag)
+    return meta["label"] if meta else humanize(tag)
+
+
+@app.get("/api/param-changes")
+def param_changes(hours: float = Query(24, ge=1, le=24 * 31)):
+    """Alterações de parâmetros da máquina aberta (antes -> depois), mais recentes primeiro."""
+    st = _c(app).storage
+    rows = st.param_changes(time.time() - hours * 3600)
+    for r in rows:
+        r["label"] = _param_label(r["tag"])
+    return {"changes": rows, "ignored": sorted(({"tag": t, "label": _param_label(t)} for t in st.ignored_params()),
+                                              key=lambda x: x["label"])}
+
+
+@app.put("/api/param-ignore")
+def param_ignore(body: ParamIgnore):
+    tag = body.tag.strip()
+    if not tag:
+        raise HTTPException(422, "variável vazia")
+    _c(app).storage.set_param_ignored(tag, body.ignored)
+    return {"tag": tag, "ignored": body.ignored}
+
+
 @app.get("/api/alarms")
 def alarms(hours: float = Query(24, ge=1, le=24 * 31)):
     c = _c(app)

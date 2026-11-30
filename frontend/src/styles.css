@@ -481,3 +481,11 @@ textarea { resize: vertical; }
 .reason-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .reason-list li { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 2px 0; }
 @media (max-width: 640px) { .stop-summary li { grid-template-columns: 1fr auto; } .stop-summary .bar { grid-column: 1 / -1; } }
+
+/* histórico de parâmetros */
+.param-change { white-space: nowrap; }
+.param-change svg { vertical-align: -2px; }
+.search { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); border-radius: 8px; padding: 0 8px; }
+.search input { border: 0; background: transparent; padding: 6px 0; min-width: 180px; color: inherit; }
+.search input:focus { outline: none; }
+.search:focus-within { outline: 2px solid var(--accent, #2b7bd8); outline-offset: 1px; }

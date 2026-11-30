@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from .sources import Source
 from .storage import Storage
+from .params import ParamTracker
 from .stops import StopTracker
 from .tags import ALARM_PREFIX, HISTORY_TAGS, PIECE_TAG, alarm_label
 
@@ -51,6 +52,7 @@ class Collector:
         # paradas: começam quando o contador fica parado mais que o tempo mínimo da máquina
         self.stops = StopTracker(storage, stop_min_seconds or (lambda: 120))
         self._lost_at: float | None = None
+        self.params = ParamTracker(storage)
         self._last_full = 0.0
         self._last_prune = 0.0
         self._subscribers: set[asyncio.Queue] = set()
@@ -126,6 +128,7 @@ class Collector:
                 if self._lost_at is None:
                     self._lost_at = self.last_ok
                 self.stops.on_disconnect(self.last_ok)
+                self.params.reset()
                 await self.source.close()
                 self._broadcast()
                 await asyncio.sleep(5)
@@ -138,6 +141,11 @@ class Collector:
         if full:
             self._last_full = now
         self._apply(now, values)
+        if full:
+            try:
+                self.params.on_full_read(now, values)
+            except Exception:  # histórico de parâmetros nunca derruba a leitura
+                log.exception("falha ao registrar alteração de parâmetros")
 
     def _apply(self, now: float, values: dict[str, Any]) -> None:
         prev_count = to_number(self.values.get("ProductionCount"))
