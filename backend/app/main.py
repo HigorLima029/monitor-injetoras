@@ -22,6 +22,8 @@ from .vnc_hub import VncHub, WebSocketTransport
 from .molds import Mold
 from . import oee as oee_calc
 from . import reports
+from .auvo import AuvoClient
+from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -36,12 +38,32 @@ def build_manager() -> MachineManager:
     return MachineManager(store, settings)
 
 
+def build_auvo() -> AuvoSync | None:
+    """Integração com o Auvo só liga com AUVO_API_KEY e AUVO_API_TOKEN no .env."""
+    if not (settings.auvo_api_key and settings.auvo_api_token):
+        return None
+    client = AuvoClient(settings.auvo_api_key, settings.auvo_api_token, settings.auvo_base_url)
+    Path(settings.auvo_db_path).parent.mkdir(parents=True, exist_ok=True)
+    return AuvoSync(client, AuvoStore(settings.auvo_db_path), backfill_days=settings.auvo_backfill_days)
+
+
+async def _auvo_loop(sync: AuvoSync) -> None:
+    while True:
+        await asyncio.to_thread(sync.run)
+        await asyncio.sleep(max(5, settings.auvo_sync_minutes) * 60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     manager = getattr(app.state, "manager", None) or build_manager()
     app.state.manager = manager
+    if not hasattr(app.state, "auvo"):
+        app.state.auvo = build_auvo()
+    auvo_task = asyncio.create_task(_auvo_loop(app.state.auvo)) if app.state.auvo and settings.auvo_sync_minutes > 0 else None
     await manager.start()
     yield
+    if auvo_task:
+        auvo_task.cancel()
     await manager.stop()
     manager.store.close()
 
@@ -819,6 +841,78 @@ async def vnc_control(body: VncControl):
     if body.action == "release":
         return {"ok": await hub.release(body.sid, "liberado pelo operador")}
     raise HTTPException(400, "acao invalida")
+
+
+# ---- Auvo: tarefas dos técnicos -----------------------------------------
+_AUVO_OFF = "Integração com o Auvo desligada: coloque AUVO_API_KEY e AUVO_API_TOKEN no .env e reinicie."
+
+
+def _auvo() -> AuvoSync:
+    sync = getattr(app.state, "auvo", None)
+    if sync is None:
+        raise HTTPException(503, _AUVO_OFF)
+    return sync
+
+
+def _auvo_period(start: str | None, end: str | None) -> tuple[str, str]:
+    today = datetime.now().date()
+    try:
+        e = datetime.strptime(end, "%Y-%m-%d").date() if end else today
+        s = datetime.strptime(start, "%Y-%m-%d").date() if start else e - timedelta(days=30)
+    except ValueError:
+        raise HTTPException(422, "datas no formato aaaa-mm-dd")
+    if s > e:
+        raise HTTPException(422, "a data inicial é depois da final")
+    return s.isoformat(), e.isoformat()
+
+
+@app.get("/api/auvo/status")
+def auvo_status():
+    sync = getattr(app.state, "auvo", None)
+    if sync is None:
+        return {"enabled": False, "message": _AUVO_OFF}
+    return sync.status()
+
+
+@app.post("/api/auvo/sync")
+async def auvo_sync(days: int | None = Query(None, ge=1, le=365)):
+    out = await asyncio.to_thread(_auvo().run, days, 180)
+    if not out["ok"]:
+        raise HTTPException(409 if "andamento" in out["error"] else 502, f"Falha ao sincronizar com o Auvo: {out['error']}")
+    return out
+
+
+@app.get("/api/auvo/tasks")
+def auvo_tasks(start: str | None = None, end: str | None = None, responsible: str = "", customer: str = "",
+               task_type: str = "", q: str = ""):
+    store = _auvo().store
+    s, e = _auvo_period(start, end)
+    rows = store.query(s, e, responsible, customer, task_type, q.strip())
+    return {"start": s, "end": e, "tasks": rows, "options": store.options(s, e)}
+
+
+def _cell(v: str) -> str:
+    """Texto que começa com = + - @ viraria fórmula no Excel: protege com apóstrofo."""
+    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+
+
+@app.get("/api/auvo/export")
+def auvo_export(format: str = "xlsx", start: str | None = None, end: str | None = None, responsible: str = "",
+                customer: str = "", task_type: str = "", q: str = ""):
+    if format not in ("csv", "xlsx"):
+        raise HTTPException(422, "formato inválido (use csv ou xlsx)")
+    store = _auvo().store
+    s, e = _auvo_period(start, end)
+    rows = store.query(s, e, responsible, customer, task_type, q.strip(), limit=100000)
+    fmt = lambda v: v.replace("T", " ")[:16] if v else ""  # noqa: E731  2026-11-24T07:43:34 -> 2026-11-24 07:43
+    data = [[r["task_id"], fmt(r["creation_date"]), fmt(r["task_date"])]
+            + [_cell(r[c]) for c in ("task_type", "responsible", "customer", "orientation", "report", "pendency")]
+            for r in rows]
+    cols = ["Código"] + [AUVO_COLUMNS[c][0] for c in AUVO_COLUMNS]
+    table = reports.Table("auvo", cols, data, title="Tarefas Auvo")
+    body = reports.to_csv(table) if format == "csv" else reports.to_xlsx([table])
+    name = f"tarefas_auvo_{s}_a_{e}.{format}"
+    return Response(body, media_type=_MEDIA[format], headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 dist = Path(settings.frontend_dist)

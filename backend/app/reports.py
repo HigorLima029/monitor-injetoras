@@ -47,8 +47,8 @@ def _num(v):
 
 
 class Table:
-    def __init__(self, kind: str, columns: list[str], rows: list[list]):
-        self.kind, self.title, self.columns, self.rows = kind, KINDS[kind], columns, rows
+    def __init__(self, kind: str, columns: list[str], rows: list[list], title: str | None = None):
+        self.kind, self.title, self.columns, self.rows = kind, title or KINDS[kind], columns, rows
 
 
 def build(kind: str, storage, store, machine, start: float, end: float, pieces_per_hour) -> Table:
@@ -157,7 +157,7 @@ def to_csv(t: Table) -> bytes:
 
 def to_xlsx(tables: list[Table]) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
+    from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
@@ -175,6 +175,9 @@ def to_xlsx(tables: list[Table]) -> bytes:
         for i, col in enumerate(t.columns, start=1):
             width = max([len(str(col))] + [len(str(r[i - 1])) for r in t.rows[:500] if r[i - 1] is not None])
             ws.column_dimensions[get_column_letter(i)].width = min(60, width + 2)
+            if width > 60:  # texto longo (ex.: relato do técnico): quebra a linha na célula
+                for cell in ws[get_column_letter(i)][1:]:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

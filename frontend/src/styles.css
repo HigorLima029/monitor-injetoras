@@ -522,3 +522,5 @@ textarea { resize: vertical; }
 .report-list li { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--rule); }
 .report-list li:first-child { border-top: 0; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.toolbar select { max-width: 280px; }
