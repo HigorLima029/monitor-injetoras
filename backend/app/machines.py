@@ -266,7 +266,7 @@ def seed_from_settings(store: MachineStore, settings, machines_dir: str) -> None
                     shutil.copy2(src, dst)
         except Exception:  # cópia do histórico nunca bloqueia a inicialização
             log.exception("falha ao migrar histórico da máquina %s", created.id)
-        if getattr(settings, "simulate", False) and created.kind == "demo":
+        if getattr(settings, "simulate", False):  # cadastro vazio + simulador = demonstração
             try:  # demonstração: já abre com ordens de exemplo
                 from .demo_seed import seed_orders
                 seed_orders(store, created.id)
