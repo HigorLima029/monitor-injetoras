@@ -56,6 +56,24 @@ export function AuvoPage() {
       setSyncing(false)
     }
   }
+  // Baixa pelo fetch para mostrar o erro do servidor na tela (um <a download> só falha calado no navegador).
+  const download = async (format: 'xlsx' | 'csv') => {
+    setMsg(null)
+    try {
+      const res = await fetch(`/api/auvo/export?format=${format}&${qs}`)
+      if (!res.ok) {
+        const body = await res.json().catch(() => null)
+        throw new Error(typeof body?.detail === 'string' ? body.detail : `O servidor respondeu ${res.status}`)
+      }
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? `tarefas_auvo.${format}`
+      const url = URL.createObjectURL(await res.blob())
+      const a = document.createElement('a')
+      a.href = url; a.download = name; a.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+    } catch (e) {
+      setMsg({ ok: false, text: `Não consegui baixar o arquivo: ${e instanceof Error ? e.message : String(e)}` })
+    }
+  }
   const select = (label: string, value: string, set: (v: string) => void, opts: string[] = []) => (
     <label className="field inline">
       <span>{label}</span>
@@ -114,8 +132,8 @@ export function AuvoPage() {
           <h3>{tasks.length} tarefas</h3>
           <span className="note">{counts.report} com relato · {counts.pendency} com pendência</span>
           <span className="right form-actions">
-            <a className="btn primary" href={`/api/auvo/export?format=xlsx&${qs}`} download><FileSpreadsheet size={14} aria-hidden="true" />Baixar Excel</a>
-            <a className="btn" href={`/api/auvo/export?format=csv&${qs}`} download><FileDown size={14} aria-hidden="true" />CSV</a>
+            <button className="btn primary" onClick={() => download('xlsx')}><FileSpreadsheet size={14} aria-hidden="true" />Baixar Excel</button>
+            <button className="btn" onClick={() => download('csv')}><FileDown size={14} aria-hidden="true" />CSV</button>
           </span>
         </div>
         {data && tasks.length === 0 && <p className="muted" style={{ margin: 0 }}>Nenhuma tarefa nesse período com esses filtros.</p>}

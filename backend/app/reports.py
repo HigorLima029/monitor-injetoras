@@ -155,6 +155,18 @@ def to_csv(t: Table) -> bytes:
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
+XLSX_MAX_CELL = 32000  # o Excel aceita até 32.767 caracteres por célula
+
+
+def _xlsx_value(v):
+    """Tira caracteres de controle que o Excel não aceita (vêm de textos digitados no celular)."""
+    if not isinstance(v, str):
+        return v
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    v = ILLEGAL_CHARACTERS_RE.sub(" ", v)
+    return v if len(v) <= XLSX_MAX_CELL else v[:XLSX_MAX_CELL] + "…"
+
+
 def to_xlsx(tables: list[Table]) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -170,7 +182,7 @@ def to_xlsx(tables: list[Table]) -> bytes:
             c.font = Font(bold=True, color="FFFFFF")
             c.fill = head_fill
         for row in t.rows:
-            ws.append(list(row))
+            ws.append([_xlsx_value(v) for v in row])
         ws.freeze_panes = "A2"
         for i, col in enumerate(t.columns, start=1):
             width = max([len(str(col))] + [len(str(r[i - 1])) for r in t.rows[:500] if r[i - 1] is not None])

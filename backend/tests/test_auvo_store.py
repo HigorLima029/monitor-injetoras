@@ -125,3 +125,11 @@ def test_desligado_sem_chave():
     c = TestClient(main.app)  # sem lifespan: só as rotas
     assert c.get("/api/auvo/status").json()["enabled"] is False
     assert c.get("/api/auvo/tasks").status_code == 503
+
+
+def test_excel_aceita_texto_com_caractere_de_controle():
+    from openpyxl import load_workbook
+    from app import reports
+    t = reports.Table("auvo", ["Relato"], [["linha1\x0blinha2\x00"], ["x" * 40000]], title="Tarefas Auvo")
+    ws = load_workbook(io.BytesIO(reports.to_xlsx([t]))).active
+    assert ws["A2"].value == "linha1 linha2 " and len(ws["A3"].value) == reports.XLSX_MAX_CELL + 1
