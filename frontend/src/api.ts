@@ -380,3 +380,38 @@ export function useLive() {
 export function num(v: number | string | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
+
+// ---- Auvo: tarefas dos técnicos ----
+export interface AuvoStatus {
+  enabled: boolean
+  message?: string
+  running?: boolean
+  last_sync?: number | null
+  last_error?: string | null
+  last_error_at?: number | null
+  tasks?: number
+}
+
+export interface AuvoTask {
+  task_id: number
+  creation_date: string
+  task_date: string
+  task_type: string
+  responsible: string
+  customer: string
+  orientation: string
+  report: string
+  pendency: string
+  finished: number
+  task_url: string
+}
+
+export interface AuvoTasks {
+  start: string
+  end: string
+  tasks: AuvoTask[]
+  options: { responsible: string[]; customer: string[]; task_type: string[] }
+}
+
+export const syncAuvo = (days?: number) =>
+  send<{ ok: boolean; tasks: number }>('POST', `/api/auvo/sync${days ? `?days=${days}` : ''}`)

@@ -86,6 +86,9 @@ class Settings:
     auvo_api_key: str = os.getenv("AUVO_API_KEY", "").strip()
     auvo_api_token: str = os.getenv("AUVO_API_TOKEN", "").strip()
     auvo_base_url: str = os.getenv("AUVO_BASE_URL", "https://api.auvo.com.br/v2").strip().rstrip("/")
+    auvo_db_path: str = _path(os.getenv("AUVO_DB_PATH", "data/auvo.db"))
+    auvo_sync_minutes: int = int(os.getenv("AUVO_SYNC_MINUTES", "60"))
+    auvo_backfill_days: int = int(os.getenv("AUVO_BACKFILL_DAYS", "90"))
 
 
 settings = Settings()
