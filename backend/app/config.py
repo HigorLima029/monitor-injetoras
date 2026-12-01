@@ -82,6 +82,10 @@ class Settings:
                                if os.getenv("CERHOST_WINEPREFIX", "").strip() else "")
     # pids dos processos da ponte: a proxima subida encerra as sobras de um Monitor que caiu feio
     cerhost_pidfile: str = _path(os.getenv("CERHOST_PIDFILE", "data/cerhost.pids"))
+    # Auvo (tarefas dos técnicos). Vazio = integração desligada.
+    auvo_api_key: str = os.getenv("AUVO_API_KEY", "").strip()
+    auvo_api_token: str = os.getenv("AUVO_API_TOKEN", "").strip()
+    auvo_base_url: str = os.getenv("AUVO_BASE_URL", "https://api.auvo.com.br/v2").strip().rstrip("/")
 
 
 settings = Settings()
