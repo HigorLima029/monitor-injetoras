@@ -5,9 +5,12 @@ cd "$(dirname "$0")"
 
 [ -f .env ] || cp .env.example .env
 
-if [ ! -d backend/.venv ]; then
-  python3 -m venv backend/.venv
+[ -d backend/.venv ] || python3 -m venv backend/.venv
+# Reinstala as dependências quando o requirements.txt muda (ex.: depois de um git pull que
+# trouxe biblioteca nova). Sem isso o servidor sobe e só quebra na hora de usar a função nova.
+if [ ! -f backend/.venv/.deps-ok ] || [ backend/requirements.txt -nt backend/.venv/.deps-ok ]; then
   backend/.venv/bin/pip install -q -r backend/requirements.txt
+  touch backend/.venv/.deps-ok
 fi
 
 # Recompila o painel se não existir ou se algum arquivo da tela for mais novo que o build
