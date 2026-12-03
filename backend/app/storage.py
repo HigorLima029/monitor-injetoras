@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .params import PARAM_SCHEMA, ParamStorageMixin
+from .peripherals import EVENT_SCHEMA as PERI_EVENT_SCHEMA, PeripheralEventsMixin
 from .stops import STOP_SCHEMA, StopStorageMixin
 
 SCHEMA = """
@@ -26,12 +27,12 @@ CREATE INDEX IF NOT EXISTS ix_alarm_started ON alarm_events(started);
 """
 
 
-class Storage(StopStorageMixin, ParamStorageMixin):
+class Storage(StopStorageMixin, ParamStorageMixin, PeripheralEventsMixin):
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._conn.executescript(SCHEMA + STOP_SCHEMA + PARAM_SCHEMA)
+        self._conn.executescript(SCHEMA + STOP_SCHEMA + PARAM_SCHEMA + PERI_EVENT_SCHEMA)
         self._lock = threading.Lock()
 
     def close(self) -> None:
@@ -141,3 +142,6 @@ class Storage(StopStorageMixin, ParamStorageMixin):
             )
             self._conn.execute("DELETE FROM stops WHERE ended IS NOT NULL AND ended < ?", (older_than,))
             self._conn.execute("DELETE FROM param_changes WHERE ts < ?", (older_than,))
+            self._conn.execute(
+                "DELETE FROM peripheral_events WHERE ended IS NOT NULL AND ended < ?", (older_than,)
+            )

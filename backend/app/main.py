@@ -25,6 +25,7 @@ from . import reports
 from .auvo import AuvoClient
 from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
+from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -150,7 +151,8 @@ def list_machines():
     mgr = _mgr(app)
     return {
         "active_id": mgr.store.active_id(),
-        "machines": [{**m.public(), "status": mgr.status_of(m.id), "mold": mgr.store.mounted_mold(m.id)}
+        "machines": [{**m.public(), "status": mgr.status_of(m.id), "mold": mgr.store.mounted_mold(m.id),
+                      "peripherals": [p.public() for p in mgr.store.list_peripherals(m.id)]}
                      for m in mgr.store.list()],
     }
 
@@ -190,6 +192,91 @@ def delete_machine(id: int):
         raise HTTPException(409, "Não dá para apagar a máquina aberta. Abra outra antes.")
     mgr.store.delete(id)
     return Response(status_code=204)
+
+
+# ---- periféricos (ex.: alimentador Shini) -----------------------------------
+class PeripheralIn(BaseModel):
+    name: str
+    kind: str = SHINI
+    host: str
+    port: int | None = None  # None = porta padrão do tipo (Shini: 4841)
+    enabled: bool = True
+    notes: str = ""
+
+
+class PeripheralUpdate(BaseModel):
+    name: str | None = None
+    kind: str | None = None
+    host: str | None = None
+    port: int | None = None
+    enabled: bool | None = None
+    notes: str | None = None
+
+
+def _peripheral_or_404(id: int) -> Peripheral:
+    p = _mgr(app).store.get_peripheral(id)
+    if p is None:
+        raise HTTPException(404, "Periférico não encontrado")
+    return p
+
+
+@app.get("/api/peripheral-kinds")
+def peripheral_kinds():
+    return {"kinds": [{"kind": k, "label": label, "default_port": PERI_DEFAULT_PORT.get(k, 4840)}
+                      for k, label in PERI_KINDS.items()]}
+
+
+@app.get("/api/machines/{id}/peripherals")
+def list_peripherals(id: int):
+    _get_or_404(id)
+    return {"peripherals": [p.public() for p in _mgr(app).store.list_peripherals(id)]}
+
+
+@app.post("/api/machines/{id}/peripherals", status_code=201)
+async def add_peripheral(id: int, body: PeripheralIn):
+    _get_or_404(id)
+    data = body.model_dump()
+    if data["port"] is None:
+        data["port"] = PERI_DEFAULT_PORT.get(data["kind"], 4840)
+    try:
+        p = _mgr(app).store.add_peripheral(Peripheral(None, id, **data))
+    except KeyError:
+        raise HTTPException(404, "Máquina não encontrada")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    await _mgr(app).reload_peripherals(id)
+    return p.public()
+
+
+@app.put("/api/peripherals/{pid}")
+async def update_peripheral(pid: int, body: PeripheralUpdate):
+    before = _peripheral_or_404(pid)
+    try:
+        p = _mgr(app).store.update_peripheral(pid, body.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    await _mgr(app).reload_peripherals(before.machine_id)
+    return p.public()
+
+
+@app.delete("/api/peripherals/{pid}", status_code=204)
+async def delete_peripheral(pid: int):
+    p = _peripheral_or_404(pid)
+    _mgr(app).store.delete_peripheral(pid)
+    await _mgr(app).reload_peripherals(p.machine_id)
+    return Response(status_code=204)
+
+
+@app.get("/api/peripherals/live")
+def peripherals_live():
+    """Periféricos da máquina aberta, com o último estado lido (só leitura)."""
+    return {"peripherals": _mgr(app).peripherals_live()}
+
+
+@app.get("/api/peripherals/events")
+def peripheral_events(hours: float = Query(24, ge=1, le=24 * 31)):
+    c = _c(app)
+    return {"events": c.storage.peripheral_events(time.time() - hours * 3600)}
 
 
 # ---- moldes ------------------------------------------------------------
