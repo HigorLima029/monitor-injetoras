@@ -1,7 +1,7 @@
-import { AlertTriangle, Boxes, Check, History, Pencil, Plus, Trash2, Wifi, X } from 'lucide-react'
+import { AlertTriangle, Boxes, Check, History, Pencil, Plug, Plus, Trash2, Wifi, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { activateMachine, ApiError, deleteMachine, getJson, mountMold, saveMachine, testMachine, usePoll } from './api'
-import type { Machine, MachineInput, MachineKind, MachineList, Mold, MoldMount } from './api'
+import { activateMachine, ApiError, deleteMachine, deletePeripheral, getJson, mountMold, saveMachine, savePeripheral, testMachine, usePoll } from './api'
+import type { Machine, MachineInput, MachineKind, MachineList, Mold, MoldMount, Peripheral } from './api'
 import { dateTime } from './format'
 
 const KIND_LABEL: Record<MachineKind, string> = {
@@ -223,6 +223,7 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
                           <Presence m={m} probe={probes[m.id]} />
                         </div>
                         <MoldControl m={m} onChanged={reload} onError={fail} />
+                        <PeripheralControl m={m} onChanged={reload} onError={fail} />
                       </div>
                       <div className="machine-actions">
                         <button className="btn primary" disabled={active || pending === m.id} onClick={() => open(m)}>
@@ -482,6 +483,93 @@ function MoldControl({ m, onChanged, onError }: { m: Machine; onChanged: () => v
                 </li>
               ))}
             </ul>
+      )}
+    </div>
+  )
+}
+
+interface PeriDraft { name: string; host: string; port: string; enabled: boolean }
+
+/** Periféricos da máquina (ex.: alimentador Shini lido pelo gateway). Só leitura: nada é enviado a eles. */
+function PeripheralControl({ m, onChanged, onError }: { m: Machine; onChanged: () => void; onError: (e: unknown) => void }) {
+  const list = m.peripherals ?? []
+  const [editing, setEditing] = useState<Peripheral | 'new' | null>(null)
+  const [draft, setDraft] = useState<PeriDraft>({ name: 'Shini', host: '', port: '4841', enabled: true })
+  const [busy, setBusy] = useState(false)
+  const [confirmDel, setConfirmDel] = useState<number | null>(null)
+
+  const start = (p: Peripheral | 'new') => {
+    setEditing(p); setConfirmDel(null)
+    setDraft(p === 'new'
+      ? { name: 'Shini', host: m.host, port: '4841', enabled: true }
+      : { name: p.name, host: p.host, port: String(p.port), enabled: p.enabled })
+  }
+  const portOk = /^\d+$/.test(draft.port) && +draft.port >= 1 && +draft.port <= 65535
+  const valid = draft.name.trim() !== '' && draft.host.trim() !== '' && portOk
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!valid || editing === null) return
+    setBusy(true)
+    try {
+      const body = { name: draft.name.trim(), host: draft.host.trim(), port: +draft.port, enabled: draft.enabled }
+      await savePeripheral(m.id, body, editing === 'new' ? undefined : editing.id)
+      setEditing(null); onChanged()
+    } catch (err) { onError(err) } finally { setBusy(false) }
+  }
+  const remove = async (p: Peripheral) => {
+    setConfirmDel(null)
+    try { await deletePeripheral(p.id); onChanged() } catch (err) { onError(err) }
+  }
+
+  return (
+    <div className="mold-line">
+      {list.map((p) => (
+        <span key={p.id} className="machine-sub">
+          <Plug size={14} aria-hidden="true" />
+          <span><b>{p.name}</b> · {p.kind_label} · <span className="num">{p.host}:{p.port}</span>{!p.enabled && <span className="muted"> · leitura desligada</span>}</span>
+          <button className="btn link" onClick={() => start(p)}>Editar</button>
+          {confirmDel === p.id ? (
+            <>
+              <button className="btn link danger-text" onClick={() => remove(p)}>Remover “{p.name}”</button>
+              <button className="btn link" onClick={() => setConfirmDel(null)}>Cancelar</button>
+            </>
+          ) : (
+            <button className="btn link" onClick={() => setConfirmDel(p.id)}>Remover</button>
+          )}
+        </span>
+      ))}
+      {list.length === 0 && editing === null && (
+        <span className="machine-sub">
+          <Plug size={14} aria-hidden="true" />
+          <span className="muted">Sem periférico</span>
+          <button className="btn link" onClick={() => start('new')}>Adicionar periférico</button>
+        </span>
+      )}
+      {list.length > 0 && editing === null && (
+        <span className="machine-sub"><button className="btn link" onClick={() => start('new')}>Adicionar outro periférico</button></span>
+      )}
+      {editing !== null && (
+        <form className="form-actions" onSubmit={save} noValidate aria-label={editing === 'new' ? `Novo periférico de ${m.name}` : `Editar ${editing.name}`}>
+          <label className="field inline">
+            <span>Nome</span>
+            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Shini" />
+          </label>
+          <label className="field inline">
+            <span>IP do gateway</span>
+            <input className="num" value={draft.host} onChange={(e) => setDraft({ ...draft, host: e.target.value })} placeholder="10.210.0.71" />
+          </label>
+          <label className="field inline">
+            <span>Porta</span>
+            <input className="num" inputMode="numeric" value={draft.port} onChange={(e) => setDraft({ ...draft, port: e.target.value })} style={{ width: 80 }} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
+            Ler agora
+          </label>
+          <button className="btn primary" type="submit" disabled={busy || !valid}>{busy ? 'Salvando…' : editing === 'new' ? 'Adicionar Shini' : 'Salvar periférico'}</button>
+          <button className="btn" type="button" onClick={() => setEditing(null)}>Cancelar</button>
+          {!portOk && <span className="field-hint">Porta entre 1 e 65535 (o Shini usa 4841).</span>}
+        </form>
       )}
     </div>
   )

@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from .molds import MOLD_SCHEMA, MoldMixin
 from .orders import ORDER_SCHEMA, OrderMixin
+from .peripherals import PERIPHERAL_SCHEMA, PeripheralMixin
 from .stops import REASON_SCHEMA, ReasonMixin
 
 log = logging.getLogger(__name__)
@@ -125,12 +126,12 @@ def _row_to_machine(row: sqlite3.Row | tuple) -> Machine:
     return Machine(**d)
 
 
-class MachineStore(MoldMixin, ReasonMixin, OrderMixin):
+class MachineStore(MoldMixin, ReasonMixin, OrderMixin, PeripheralMixin):
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._conn.executescript(SCHEMA + MOLD_SCHEMA + REASON_SCHEMA + ORDER_SCHEMA)
+        self._conn.executescript(SCHEMA + MOLD_SCHEMA + REASON_SCHEMA + ORDER_SCHEMA + PERIPHERAL_SCHEMA)
         # bancos criados antes de cada recurso ganham as colunas novas
         for table, col, ddl in (
             ("machines", "stop_min_seconds", "INTEGER NOT NULL DEFAULT 120"),
@@ -218,6 +219,7 @@ class MachineStore(MoldMixin, ReasonMixin, OrderMixin):
                 (id,),
             )
             self._conn.execute("DELETE FROM kv WHERE key='active_id' AND value=?", (str(id),))
+            self._conn.execute("DELETE FROM peripherals WHERE machine_id=?", (id,))
 
     def active_id(self) -> int | None:
         with self._lock:

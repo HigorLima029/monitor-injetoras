@@ -7,6 +7,7 @@ import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './componen
 import { dateTime, duration, fmt, fmtValue } from './format'
 import { OrderProgress } from './OrdersPage'
 import { OeeCard, OeeTable } from './OeeCard'
+import { PeripheralCards } from './PeripheralCards'
 import type { Tokens } from './theme'
 
 export interface PageProps {
@@ -61,6 +62,7 @@ export function Overview({ info, live, tokens }: PageProps) {
         </section>
       )}
       <OeeCard />
+      <PeripheralCards machineName={info.machine_name ?? 'máquina aberta'} />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
           value={fmt(prod?.produced ?? null, 0)}

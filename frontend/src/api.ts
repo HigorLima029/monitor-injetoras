@@ -56,7 +56,49 @@ export interface Machine {
   opcua_url: string
   status?: MachineStatus
   mold?: MoldMount | null
+  peripherals?: Peripheral[]
 }
+
+/** Periférico ligado a uma máquina (ex.: alimentador Shini), lido por OPC-UA. Só leitura. */
+export interface Peripheral {
+  id: number
+  machine_id: number
+  kind: string
+  kind_label: string
+  name: string
+  host: string
+  port: number
+  enabled: boolean
+  notes: string
+  url: string
+}
+
+export type PeripheralState = 'succao' | 'standby' | 'alarme' | 'offline' | 'desligado' | 'desativado' | 'outro'
+
+export interface PeripheralLive extends Peripheral {
+  connected: boolean
+  online: boolean
+  state: PeripheralState
+  estado: string | null
+  last_ok: number | null
+  last_error: string | null
+  active_events: string[]
+  acao: Record<string, boolean>
+  io: Record<string, boolean>
+  params: { key: string; label: string; unit: string; value: number | null }[]
+  counters: { leituras_ok?: number | null; erros?: number | null; segundos_desde_ultima_leitura?: number | null }
+}
+
+export interface PeripheralEvent {
+  peripheral_id: number
+  peripheral_name: string
+  kind: string
+  label: string
+  started: number
+  ended: number | null
+}
+
+export type PeripheralInput = { name: string; host: string; port: number; kind?: string; enabled?: boolean; notes?: string }
 
 /** Molde cadastrado. Peças = ciclos da máquina x cavidades ativas do molde montado. */
 export interface Mold {
@@ -213,6 +255,12 @@ export const deleteMachine = (id: number) => send<void>('DELETE', `/api/machines
 export const activateMachine = (id: number) => send<Machine>('POST', `/api/machines/${id}/activate`)
 export const testMachine = (id: number) =>
   send<{ online: boolean; latency_ms: number | null }>('POST', `/api/machines/${id}/test`)
+
+export const savePeripheral = (machineId: number, p: PeripheralInput, id?: number) =>
+  id === undefined
+    ? send<Peripheral>('POST', `/api/machines/${machineId}/peripherals`, p)
+    : send<Peripheral>('PUT', `/api/peripherals/${id}`, p)
+export const deletePeripheral = (id: number) => send<void>('DELETE', `/api/peripherals/${id}`)
 
 export const saveMold = (m: MoldInput, id?: number) =>
   id === undefined ? send<Mold>('POST', '/api/molds', m) : send<Mold>('PUT', `/api/molds/${id}`, m)

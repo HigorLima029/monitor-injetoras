@@ -524,3 +524,34 @@ textarea { resize: vertical; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .toolbar select { max-width: 280px; }
+
+/* ---- periféricos (ex.: alimentador Shini) ---------------------------------- */
+.btn.link.danger-text { color: var(--critical-ink); }
+.peri-card { display: flex; flex-direction: column; gap: 8px; }
+.peri-card.bad { border-color: color-mix(in srgb, var(--critical) 45%, var(--line, transparent)); }
+.peri-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.peri-pics { display: flex; align-items: flex-end; gap: 4px; }
+.peri-pic { display: grid; place-items: center; border-radius: 10px; background: color-mix(in srgb, var(--ink-3) 12%, transparent); color: var(--ink-2); }
+.peri-pic.big { width: 52px; height: 52px; }
+.peri-pic.small { width: 32px; height: 32px; }
+.peri-title { display: flex; flex-direction: column; gap: 2px; }
+.peri-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid transparent; }
+.peri-chip .dot { width: 9px; height: 9px; border-radius: 50%; }
+.peri-chip.good { color: var(--good-ink); background: color-mix(in srgb, var(--good) 14%, transparent); }
+.peri-chip.good .dot { background: var(--good); }
+.peri-chip.idle { color: var(--ink-2); background: color-mix(in srgb, var(--off) 18%, transparent); }
+.peri-chip.idle .dot { background: var(--off); }
+.peri-chip.bad { color: var(--critical-ink); background: color-mix(in srgb, var(--critical) 14%, transparent); }
+.peri-chip.bad .dot { background: var(--critical); }
+.peri-estado { margin: 0; color: var(--ink-2); font-size: 14px; }
+.peri-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--ink-3) 20%, transparent); }
+.peri-detail h4 { margin: 0 0 6px; font-size: 13px; color: var(--ink-2); }
+.peri-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.peri-list li { display: flex; align-items: center; gap: 8px; }
+.peri-light { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.peri-light.good { background: var(--good); }
+.peri-light.bad { background: var(--critical); }
+.peri-light.idle { background: color-mix(in srgb, var(--off) 55%, transparent); }
+.peri-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.peri-table td { padding: 3px 0; border-bottom: 1px solid color-mix(in srgb, var(--ink-3) 12%, transparent); }
+.peri-table td.num { text-align: right; }

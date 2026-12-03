@@ -13,6 +13,7 @@ from .collector import Collector
 from .em63 import Em63Source
 from .inovance import InovanceSource
 from .machines import Machine, MachineStore
+from .peripherals import PeripheralWatcher
 from .sources import OpcUaSource, SimulatedSource
 from .storage import Storage
 from .vnc_hub import VncHub
@@ -27,11 +28,14 @@ BRIDGE_HOST = "127.0.0.1"  # o x11vnc da ponte só escuta aqui
 
 
 class MachineManager:
-    def __init__(self, store: MachineStore, settings, source_factory=None, bridge_factory=None):
+    def __init__(self, store: MachineStore, settings, source_factory=None, bridge_factory=None,
+                 peripheral_source_factory=None):
         self.store = store
         self.settings = settings
         self.source_factory = source_factory  # testes: fábrica(machine) -> fonte
         self.bridge_factory = bridge_factory  # testes: fábrica(machine) -> ponte (sem Wine/Xvfb)
+        self.peripheral_source_factory = peripheral_source_factory  # testes: fábrica(periférico) -> fonte
+        self.peripherals: dict[int, PeripheralWatcher] = {}  # periféricos da máquina aberta
         self.machine: Machine | None = None
         self.collector: Collector | None = None
         self.hub: VncHub | None = None
@@ -152,6 +156,7 @@ class MachineManager:
             log.exception("falha ao fechar %s", what)
 
     async def _close_current(self) -> None:
+        await self._stop_peripherals()
         old_c, old_h = self.collector, self.hub
         old_b, old_bt = self.bridge, self._bridge_task
         self.machine = self.collector = self.hub = self.bridge = self._bridge_task = None
@@ -224,6 +229,7 @@ class MachineManager:
                 raise
             self.machine, self.collector, self.hub = m, collector, hub
             self.bridge, self._bridge_task = bridge, bridge_task
+            self._start_peripherals()
             log.info("máquina ativa: %s (id %s)", m.name, m.id)
             return m
 
@@ -236,6 +242,52 @@ class MachineManager:
                     self.machine = m
                     if self.hub is not None:
                         self.hub.name = m.name
+
+    # ---- periféricos ------------------------------------------------------
+    def _start_peripherals(self) -> None:
+        """Liga a leitura dos periféricos ativos da máquina aberta (gravam no histórico dela)."""
+        if self.machine is None or self.collector is None:
+            return
+        poll = getattr(self.settings, "poll_seconds", 5)
+        for p in self.store.list_peripherals(self.machine.id):
+            if not p.enabled or p.id in self.peripherals:
+                continue
+            try:
+                w = PeripheralWatcher(p, self.collector.storage, poll_seconds=poll,
+                                      source_factory=self.peripheral_source_factory)
+                w.start()
+                self.peripherals[p.id] = w
+            except Exception:  # periférico nunca impede a máquina de abrir
+                log.exception("falha ao ligar o periférico %s", p.name)
+
+    async def _stop_peripherals(self) -> None:
+        watchers, self.peripherals = list(self.peripherals.values()), {}
+        for w in watchers:
+            await self._bounded(f"periférico {w.p.name}", w.stop())
+
+    async def reload_peripherals(self, machine_id: int) -> None:
+        """Cadastro de periférico mudou: religa só os periféricos, sem reabrir a máquina."""
+        async with self._lock:
+            if self.machine is None or self.machine.id != machine_id:
+                return
+            await self._stop_peripherals()
+            self._start_peripherals()
+
+    def peripherals_live(self) -> list[dict]:
+        if self.machine is None:
+            return []
+        out = []
+        for p in self.store.list_peripherals(self.machine.id):
+            w = self.peripherals.get(p.id)
+            if w is not None:
+                out.append(w.snapshot())
+            else:
+                out.append({**p.public(), "connected": False, "online": False,
+                            "state": "desativado" if not p.enabled else "offline",
+                            "estado": "Leitura desativada" if not p.enabled else "Sem comunicação",
+                            "last_ok": None, "last_error": None, "active_events": [],
+                            "acao": {}, "io": {}, "params": [], "counters": {}})
+        return out
 
     # ---- status ---------------------------------------------------------
     def status_of(self, machine_id: int) -> dict:
