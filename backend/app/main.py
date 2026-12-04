@@ -415,6 +415,15 @@ def _kb() -> KnowledgeBase:
     return _KB[folder]
 
 
+_KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY da Chen Hsong",
+              "ads": "painel Beckhoff (ADS)", "inovance": "controlador Inovance", "demo": "dados simulados"}
+
+
+def _machine_desc(m) -> str:
+    kind = _KIND_DESC.get(getattr(m, "kind", ""), getattr(m, "kind", ""))
+    return f"{m.name} (conexão: {kind}; confirme modelo e controlador com o usuário)" if kind else m.name
+
+
 def _tool_manual(busca: str = "", familia: str = "") -> dict:
     kb = _kb()
     if not kb.documents:
@@ -476,7 +485,7 @@ def assistant_status():
 async def assistant_chat(body: ChatIn):
     m = _machine(app)
     try:
-        reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], m.name)
+        reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], _machine_desc(m), _kb().guide())
     except AssistantError as exc:
         raise HTTPException(503, str(exc))
     return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider}

@@ -11,6 +11,11 @@ from tests.test_api_machines import _settings
 
 
 MANUAL = """ESPECIALISTA
+
+Orientação para o atendimento
+1. Comece com o sintoma e o estado da máquina, peça o código exato do alarme.
+3. Para o operador, limite a orientação remota a verificações de leitura.
+
 # Alarmes por controlador e drive
 
 Fonte dos dois recortes: Manuais_geral.pdf.
@@ -255,3 +260,5 @@ def test_prompt_conhece_o_criador(api):
     client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "quem te criou?"}]})
     system = fake.requests[-1]["body"]["messages"][0]["content"]
     assert "Higor" in system and "manual_chen_hsong" in system
+    assert "Guia de atendimento" in system and "verificações de leitura" in system
+    assert "dados simulados" in system  # tipo de conexão da máquina aberta
