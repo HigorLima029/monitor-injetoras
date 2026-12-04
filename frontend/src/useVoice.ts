@@ -67,30 +67,69 @@ function vozPtBr(): SpeechSynthesisVoice | undefined {
     vozes.find((v) => v.lang.toLowerCase().startsWith('pt'))
 }
 
-/** Lê respostas em voz alta com a voz do próprio navegador (de graça, sem internet). */
+/** Lê respostas em voz alta. Primeiro tenta a voz natural do servidor (/api/assistant/speak:
+ * vozes neurais); se não der, usa a voz do próprio navegador. */
 export function useSpeaker() {
-  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window
+  const supported = typeof window !== 'undefined' && (typeof Audio !== 'undefined' || 'speechSynthesis' in window)
   const [speaking, setSpeaking] = useState(false)
+  const audio = useRef<HTMLAudioElement | null>(null)
+  const naturalOff = useRef(false) // o servidor já disse que não tem voz natural: não insiste
+  const seq = useRef(0)
+
+  const stopAll = useCallback(() => {
+    seq.current += 1
+    if (audio.current) {
+      audio.current.pause()
+      URL.revokeObjectURL(audio.current.src)
+      audio.current = null
+    }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  }, [])
 
   useEffect(() => {
-    if (!supported) return
-    window.speechSynthesis.getVoices() // alguns navegadores só carregam a lista depois do 1º pedido
-    return () => window.speechSynthesis.cancel()
-  }, [supported])
+    if ('speechSynthesis' in window) window.speechSynthesis.getVoices() // carrega a lista cedo
+    return stopAll
+  }, [stopAll])
 
-  const speak = useCallback((text: string) => {
-    if (!supported || !text.trim()) return
-    window.speechSynthesis.cancel()
+  const browserSpeak = useCallback((text: string) => {
+    if (!('speechSynthesis' in window)) { setSpeaking(false); return }
     const u = new SpeechSynthesisUtterance(paraFala(text))
     u.lang = 'pt-BR'
     const v = vozPtBr()
     if (v) u.voice = v
     u.rate = 1.05
     u.onend = u.onerror = () => setSpeaking(false)
-    setSpeaking(true)
     window.speechSynthesis.speak(u)
-  }, [supported])
+  }, [])
 
-  const silence = useCallback(() => { if (supported) window.speechSynthesis.cancel(); setSpeaking(false) }, [supported])
+  const speak = useCallback(async (text: string) => {
+    if (!supported || !text.trim()) return
+    stopAll()
+    const my = seq.current
+    setSpeaking(true)
+    if (!naturalOff.current) {
+      try {
+        const res = await fetch('/api/assistant/speak', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }),
+        })
+        if (my !== seq.current) return // parou ou pediu outra fala enquanto esperava
+        if (res.ok) {
+          const a = new Audio(URL.createObjectURL(await res.blob()))
+          if (my !== seq.current) return
+          audio.current = a
+          a.onended = a.onerror = () => { setSpeaking(false); URL.revokeObjectURL(a.src) }
+          await a.play()
+          return
+        }
+        if (res.status === 503) naturalOff.current = true
+      } catch {
+        /* sem servidor ou autoplay bloqueado: cai na voz do navegador */
+      }
+      if (my !== seq.current) return
+    }
+    browserSpeak(text)
+  }, [supported, stopAll, browserSpeak])
+
+  const silence = useCallback(() => { stopAll(); setSpeaking(false) }, [stopAll])
   return { supported, speaking, speak, silence }
 }
