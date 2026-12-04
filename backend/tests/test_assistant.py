@@ -287,3 +287,40 @@ def test_pergunta_de_dados_nao_forca_o_manual(api):
     client, fake, _ = api
     client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Quanto produziu hoje?"}]})
     assert not [m for m in fake.requests[0]["body"]["messages"] if m["role"] == "tool"]
+
+
+def test_voz_natural_openai_e_reserva(api, monkeypatch):
+    client, _, settings = api
+    from app import tts
+
+    async def edge_fora(text, voice):
+        raise tts.TTSError("edge: sem rede")
+    monkeypatch.setattr(tts, "_edge", edge_fora)
+
+    def speech(req):
+        body = json.loads(req.content)
+        assert req.url.path == "/v1/audio/speech" and body["voice"] and "*" not in body["input"]
+        assert "página 583" in body["input"]
+        return httpx.Response(200, content=b"ID3mp3")
+    main.app.state.assistant_transport = httpx.MockTransport(Router({"api.openai.com": speech}))
+    settings.ia_tts, settings.ia_tts_voice, settings.ia_keys = "edge,openai", "", {"openai": "sk-1"}
+    r = client.post("/api/assistant/speak", json={"text": "**Alarme 29** (p. 583)\n- verifique a IHM"})
+    assert r.status_code == 200 and r.content == b"ID3mp3" and r.headers["x-voz"] == "openai"
+    settings.ia_tts = "edge"
+    r = client.post("/api/assistant/speak", json={"text": "oi"})
+    assert r.status_code == 503 and "edge" in r.json()["detail"]
+
+
+def test_voz_edge(api, monkeypatch):
+    client, _, settings = api
+    from app import tts
+    seen = {}
+
+    async def edge_ok(text, voice):
+        seen.update(text=text, voice=voice)
+        return b"mp3"
+    monkeypatch.setattr(tts, "_edge", edge_ok)
+    settings.ia_tts, settings.ia_tts_voice = "edge,openai", "pt-BR-FranciscaNeural"
+    r = client.post("/api/assistant/speak", json={"text": "O OEE do turno"})
+    assert r.status_code == 200 and r.headers["x-voz"] == "edge"
+    assert seen == {"text": "O O E E do turno", "voice": "pt-BR-FranciscaNeural"}

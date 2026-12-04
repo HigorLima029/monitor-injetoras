@@ -27,6 +27,7 @@ from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
 from .assistant import Assistant, AssistantError, Tool, build_configs
 from .knowledge import KnowledgeBase
+from .tts import TTSError, synthesize
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -478,6 +479,7 @@ def assistant_status():
     return {"configured": bool(a.ready), "provider": a.config.provider, "model": model,
             "providers": [c.provider for c in a.ready], "voice": bool(a.stt_ready),
             "knowledge": [d for d in _kb().documents if d != "Introdução"],
+            "tts": getattr(_mgr(app).settings, "ia_tts", ""),
             "tools": [t.name for t in ASSISTANT_TOOLS]}
 
 
@@ -489,6 +491,24 @@ async def assistant_chat(body: ChatIn):
     except AssistantError as exc:
         raise HTTPException(503, str(exc))
     return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider}
+
+
+class SpeakIn(BaseModel):
+    text: str
+
+
+@app.post("/api/assistant/speak")
+async def assistant_speak(body: SpeakIn):
+    """Texto -> mp3 com voz natural. 503 = a tela usa a voz do navegador."""
+    s = _mgr(app).settings
+    keys = getattr(s, "ia_keys", None) or {}
+    try:
+        audio, provider = await synthesize(body.text, getattr(s, "ia_tts", ""), getattr(s, "ia_tts_voice", ""),
+                                           keys.get("openai", ""),
+                                           transport=getattr(app.state, "assistant_transport", None))
+    except TTSError as exc:
+        raise HTTPException(503, f"Voz natural indisponível ({exc}).")
+    return Response(audio, media_type="audio/mpeg", headers={"X-Voz": provider, "Cache-Control": "no-store"})
 
 
 @app.post("/api/assistant/transcribe")

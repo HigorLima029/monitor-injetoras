@@ -7,3 +7,4 @@ reportlab==5.0.1
 # testes
 pytest==9.1.1
 httpx==0.28.1
+edge-tts==7.4.2
