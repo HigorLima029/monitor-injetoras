@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -25,7 +25,7 @@ from . import reports
 from .auvo import AuvoClient
 from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
-from .assistant import Assistant, AssistantConfig, AssistantError, Tool
+from .assistant import Assistant, AssistantError, Tool, build_configs
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -422,9 +422,9 @@ ASSISTANT_TOOLS = [
 
 def _assistant() -> Assistant:
     s = _mgr(app).settings
-    cfg = AssistantConfig(getattr(s, "ia_provider", "groq"), getattr(s, "ia_api_key", ""),
-                          getattr(s, "ia_model", ""), getattr(s, "ia_base_url", ""))
-    return Assistant(cfg, ASSISTANT_TOOLS, transport=getattr(app.state, "assistant_transport", None))
+    cfgs = build_configs(getattr(s, "ia_provider", "groq"), getattr(s, "ia_api_key", ""),
+                         getattr(s, "ia_model", ""), getattr(s, "ia_base_url", ""), getattr(s, "ia_keys", None))
+    return Assistant(cfgs, ASSISTANT_TOOLS, transport=getattr(app.state, "assistant_transport", None))
 
 
 class ChatMessage(BaseModel):
@@ -440,7 +440,8 @@ class ChatIn(BaseModel):
 def assistant_status():
     a = _assistant()
     _, model = a.config.resolved()
-    return {"configured": a.config.configured, "provider": a.config.provider, "model": model,
+    return {"configured": bool(a.ready), "provider": a.config.provider, "model": model,
+            "providers": [c.provider for c in a.ready], "voice": bool(a.stt_ready),
             "tools": [t.name for t in ASSISTANT_TOOLS]}
 
 
@@ -451,7 +452,18 @@ async def assistant_chat(body: ChatIn):
         reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], m.name)
     except AssistantError as exc:
         raise HTTPException(503, str(exc))
-    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model}
+    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider}
+
+
+@app.post("/api/assistant/transcribe")
+async def assistant_transcribe(request: Request):
+    """Voz -> texto. Corpo = o áudio gravado no navegador (sem multipart)."""
+    audio = await request.body()
+    try:
+        text = await _assistant().transcribe(audio, request.headers.get("content-type", "audio/webm"))
+    except AssistantError as exc:
+        raise HTTPException(503, str(exc))
+    return {"text": text}
 
 # ---- moldes ------------------------------------------------------------
 class MoldIn(BaseModel):

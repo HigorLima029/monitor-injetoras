@@ -579,3 +579,17 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
 .chen-form { display: flex; gap: 8px; align-items: flex-end; }
 .chen-form textarea { flex: 1; resize: vertical; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--ink-3) 35%, transparent); background: transparent; color: inherit; }
 .chen-foot { margin: 0; }
+.chen-head .btn { white-space: nowrap; }
+.chen-meta { display: inline-flex; align-items: center; gap: 6px; }
+.chen-ouvir { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.chen-ouvir:hover { background: color-mix(in srgb, var(--ink-3) 14%, transparent); }
+.chen-ouvir:focus-visible, .chen-mic:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+.chen-mic { min-width: 40px; justify-content: center; }
+.chen-mic.on { color: #fff; background: var(--bad, #d64545); border-color: transparent; }
+.chen-rec { display: inline-flex; align-items: center; gap: 8px; }
+.chen-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad, #d64545); animation: chen-pulse 1s ease-in-out infinite; }
+@keyframes chen-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .chen-dot { animation: none; } }
+.spin { animation: chen-spin 1s linear infinite; }
+@keyframes chen-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
