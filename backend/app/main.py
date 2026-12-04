@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,7 +27,7 @@ from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
 from .assistant import Assistant, AssistantError, Tool, build_configs
 from .knowledge import KnowledgeBase
-from .tts import TTSError, synthesize
+from .tts import TTSError, stream as tts_stream, synthesize
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -509,6 +509,20 @@ async def assistant_speak(body: SpeakIn):
     except TTSError as exc:
         raise HTTPException(503, f"Voz natural indisponível ({exc}).")
     return Response(audio, media_type="audio/mpeg", headers={"X-Voz": provider, "Cache-Control": "no-store"})
+
+
+@app.get("/api/assistant/speak")
+async def assistant_speak_stream(t: str = Query("", max_length=6000)):
+    """Mesma voz, mas em streaming: o navegador começa a tocar no 1º pedaço (GET para o <audio>)."""
+    s = _mgr(app).settings
+    keys = getattr(s, "ia_keys", None) or {}
+    try:
+        chunks, provider = await tts_stream(t, getattr(s, "ia_tts", ""), getattr(s, "ia_tts_voice", ""),
+                                            keys.get("openai", ""),
+                                            transport=getattr(app.state, "assistant_transport", None))
+    except TTSError as exc:
+        raise HTTPException(503, f"Voz natural indisponível ({exc}).")
+    return StreamingResponse(chunks, media_type="audio/mpeg", headers={"X-Voz": provider, "Cache-Control": "no-store"})
 
 
 @app.post("/api/assistant/transcribe")

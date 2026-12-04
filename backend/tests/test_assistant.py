@@ -324,3 +324,40 @@ def test_voz_edge(api, monkeypatch):
     r = client.post("/api/assistant/speak", json={"text": "O OEE do turno"})
     assert r.status_code == 200 and r.headers["x-voz"] == "edge"
     assert seen == {"text": "O O E E do turno", "voice": "pt-BR-FranciscaNeural"}
+
+
+def test_voz_em_streaming_e_cache(api, monkeypatch):
+    client, _, settings = api
+    from app import tts
+    tts._cache.clear()
+    calls = []
+
+    async def chunks(text, voice):
+        calls.append(text)
+        for part in (b"aa", b"bb", b"cc"):
+            yield part
+    monkeypatch.setattr(tts, "_edge_chunks", chunks)
+    settings.ia_tts, settings.ia_tts_voice = "edge", ""
+    r = client.get("/api/assistant/speak", params={"t": "Alarme 29 (p. 583)"})
+    assert r.status_code == 200 and r.content == b"aabbcc" and r.headers["x-voz"] == "edge"
+    r = client.get("/api/assistant/speak", params={"t": "Alarme 29 (p. 583)"})
+    assert r.content == b"aabbcc" and r.headers["x-voz"] == "cache" and len(calls) == 1
+
+
+def test_voz_em_streaming_reserva_antes_do_primeiro_pedaco(api, monkeypatch):
+    client, _, settings = api
+    from app import tts
+    tts._cache.clear()
+
+    async def quebrado(text, voice):
+        raise tts.TTSError("edge: sem rede")
+        yield b""
+    monkeypatch.setattr(tts, "_edge_chunks", quebrado)
+    main.app.state.assistant_transport = httpx.MockTransport(
+        Router({"api.openai.com": lambda req: httpx.Response(200, content=b"mp3openai")}))
+    settings.ia_tts, settings.ia_keys = "edge,openai", {"openai": "sk-1"}
+    r = client.get("/api/assistant/speak", params={"t": "oi de novo"})
+    assert r.content == b"mp3openai" and r.headers["x-voz"] == "openai"
+    settings.ia_tts = "edge"
+    tts._cache.clear()
+    assert client.get("/api/assistant/speak", params={"t": "outra"}).status_code == 503

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import OrderedDict
+from typing import AsyncIterator
 
 import httpx
 
@@ -36,6 +38,103 @@ def for_speech(text: str) -> str:
     text = re.sub(r"\bp\.\s*(\d)", r"página \1", text)
     text = re.sub(r"\s*\n+\s*", ". ", text)
     return re.sub(r"\.\s*\.", ".", text).strip()[:MAX_TTS_CHARS]
+
+
+CACHE_ITEMS = 30  # últimas falas em memória: ouvir de novo é instantâneo
+_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+
+
+def cache_get(key: tuple[str, str]) -> bytes | None:
+    audio = _cache.get(key)
+    if audio is not None:
+        _cache.move_to_end(key)
+    return audio
+
+
+def cache_put(key: tuple[str, str], audio: bytes) -> None:
+    if not audio:
+        return
+    _cache[key] = audio
+    _cache.move_to_end(key)
+    while len(_cache) > CACHE_ITEMS:
+        _cache.popitem(last=False)
+
+
+async def _edge_chunks(text: str, voice: str) -> AsyncIterator[bytes]:
+    """Áudio em pedaços, conforme a Microsoft gera (o 1º chega em menos de 1 s)."""
+    try:
+        import edge_tts
+    except ImportError:
+        raise TTSError("pacote edge-tts não instalado")
+    try:
+        comm = edge_tts.Communicate(text, voice or EDGE_VOICE, rate="+8%")
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                yield chunk["data"]
+    except TTSError:
+        raise
+    except Exception as exc:  # rede, serviço fora do ar, voz inexistente
+        raise TTSError(f"edge: {type(exc).__name__}: {exc}")
+
+
+async def stream(text: str, order: str, voice: str = "", openai_key: str = "",
+                 transport: httpx.AsyncBaseTransport | None = None) -> tuple[AsyncIterator[bytes], str]:
+    """Como synthesize, mas começa a devolver áudio assim que o 1º pedaço existe.
+
+    Só troca de provedor ANTES do 1º pedaço; depois disso o áudio já está tocando.
+    """
+    clean = for_speech(text)
+    if not clean:
+        raise TTSError("texto vazio")
+    key = (voice or EDGE_VOICE, clean)
+    cached = cache_get(key)
+    if cached is not None:
+        async def once():
+            yield cached
+        return once(), "cache"
+    names = [p.strip().lower() for p in (order or "").split(",") if p.strip()]
+    errors = []
+    for name in names:
+        if name == "edge":
+            gen = _edge_chunks(clean, voice)
+            try:
+                first = await gen.__anext__()
+            except StopAsyncIteration:
+                errors.append("edge: sem áudio")
+                continue
+            except TTSError as exc:
+                log.warning("voz edge falhou: %s", exc)
+                errors.append(str(exc))
+                continue
+
+            async def rest(first=first, gen=gen):
+                parts = [first]
+                yield first
+                try:
+                    async for c in gen:
+                        parts.append(c)
+                        yield c
+                except TTSError as exc:  # caiu no meio: o que já tocou fica
+                    log.warning("voz edge caiu no meio: %s", exc)
+                    return
+                cache_put(key, b"".join(parts))
+            return rest(), "edge"
+        try:
+            if name == "openai":
+                audio = await _openai(clean, openai_key, transport)
+            else:
+                errors.append(f"{name}: provedor desconhecido")
+                continue
+        except TTSError as exc:
+            log.warning("voz %s falhou: %s", name, exc)
+            errors.append(str(exc))
+            continue
+        cache_put(key, audio)
+
+        async def whole(audio=audio):
+            yield audio
+        return whole(), name
+    raise TTSError(" / ".join(errors) or "nenhum provedor de voz configurado (IA_TTS)")
 
 
 async def _edge(text: str, voice: str) -> bytes:

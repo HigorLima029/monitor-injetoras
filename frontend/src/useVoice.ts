@@ -79,8 +79,9 @@ export function useSpeaker() {
   const stopAll = useCallback(() => {
     seq.current += 1
     if (audio.current) {
+      audio.current.onerror = null
       audio.current.pause()
-      URL.revokeObjectURL(audio.current.src)
+      audio.current.removeAttribute('src')
       audio.current = null
     }
     if ('speechSynthesis' in window) window.speechSynthesis.cancel()
@@ -108,24 +109,21 @@ export function useSpeaker() {
     const my = seq.current
     setSpeaking(true)
     if (!naturalOff.current) {
-      try {
-        const res = await fetch('/api/assistant/speak', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }),
-        })
-        if (my !== seq.current) return // parou ou pediu outra fala enquanto esperava
-        if (res.ok) {
-          const a = new Audio(URL.createObjectURL(await res.blob()))
-          if (my !== seq.current) return
-          audio.current = a
-          a.onended = a.onerror = () => { setSpeaking(false); URL.revokeObjectURL(a.src) }
-          await a.play()
-          return
+      // Streaming: o <audio> começa a tocar no 1º pedaço que o servidor manda.
+      const ok = await new Promise<boolean>((resolve) => {
+        const a = new Audio(`/api/assistant/speak?t=${encodeURIComponent(text.slice(0, 1500))}`)
+        audio.current = a
+        let started = false
+        a.onplaying = () => { started = true; resolve(true) }
+        a.onended = () => { if (my === seq.current) setSpeaking(false) }
+        a.onerror = () => {
+          if (!started) { naturalOff.current = true; resolve(false) } // 503: servidor sem voz natural
+          else if (my === seq.current) setSpeaking(false)
         }
-        if (res.status === 503) naturalOff.current = true
-      } catch {
-        /* sem servidor ou autoplay bloqueado: cai na voz do navegador */
-      }
-      if (my !== seq.current) return
+        a.play().catch(() => { if (!started) resolve(false) })
+      })
+      if (ok || my !== seq.current) return
+      audio.current = null
     }
     browserSpeak(text)
   }, [supported, stopAll, browserSpeak])
