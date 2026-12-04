@@ -157,6 +157,13 @@ class KnowledgeBase:
         self.load()
         return list(dict.fromkeys(c.doc for c in self.chunks))
 
+    def guide(self) -> str:
+        """Orientação de atendimento que abre o arquivo do especialista (antes do 1º "# ")."""
+        self.load()
+        text = "\n".join(c.text for c in self.chunks if c.doc == "Introdução")
+        i = text.find("Orientação")
+        return text[i:] if i >= 0 else text
+
     def search(self, query: str, family: str = "", k: int = MAX_RESULTS) -> list[dict]:
         self.load()
         q = tokens(f"{query} {family}")
