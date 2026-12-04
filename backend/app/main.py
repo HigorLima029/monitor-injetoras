@@ -26,6 +26,7 @@ from .auvo import AuvoClient
 from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
 from .assistant import Assistant, AssistantError, Tool, build_configs
+from .knowledge import KnowledgeBase
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -404,6 +405,26 @@ def _tool_perifericos() -> dict:
     }
 
 
+_KB: dict[str, KnowledgeBase] = {}
+
+
+def _kb() -> KnowledgeBase:
+    folder = getattr(_mgr(app).settings, "conhecimento_dir", "")
+    if folder not in _KB:
+        _KB[folder] = KnowledgeBase(folder)
+    return _KB[folder]
+
+
+def _tool_manual(busca: str = "", familia: str = "") -> dict:
+    kb = _kb()
+    if not kb.documents:
+        return {"erro": "a base de manuais não está instalada no servidor (pasta CONHECIMENTO_DIR vazia)"}
+    achados = kb.search(str(busca)[:300], str(familia)[:60])
+    if not achados:
+        return {"resultado": "nada encontrado nos manuais para essa busca", "documentos": kb.documents}
+    return {"trechos": achados}
+
+
 _H = {"type": "object", "properties": {"horas": {"type": "number", "description": "período em horas (1 a 168)"}}}
 _NONE = {"type": "object", "properties": {}}
 ASSISTANT_TOOLS = [
@@ -416,6 +437,11 @@ ASSISTANT_TOOLS = [
     Tool("ordens", "Ordens de produção abertas da máquina: planejado, produzido, faltam, ritmo e previsão de término.", _NONE, _tool_ordens),
     Tool("alarmes", "Alarmes ativos agora e ocorrências no período, com os mais frequentes.", _H, _tool_alarmes),
     Tool("parametros_alterados", "Alterações de parâmetros da máquina no período (antes e depois).", _H, _tool_parametros),
+    Tool("manual_chen_hsong", "Busca na base técnica da Chen Hsong: alarmes B&R SmartMold 9 e Inovance ES810, triagem por sintoma e catálogos (DM III, FOCUS SVP/2, JM MK6, MK6 Large, MK6 PRO, MK6.6/BR, JM-PET, SM TP, SPARK AE/EH, SPEED Servo, UPVC). Devolve trechos com documento e página.",
+         {"type": "object", "properties": {
+             "busca": {"type": "string", "description": "palavras-chave: código e texto do alarme, sintoma, peça ou especificação"},
+             "familia": {"type": "string", "description": "família/modelo/controlador, se souber (ex.: JM MK6 PRO, B&R SmartMold 9)"}},
+          "required": ["busca"]}, _tool_manual),
     Tool("perifericos", "Periféricos ligados à máquina (ex.: alimentador Shini): estado agora e eventos das últimas 24 h.", _NONE, _tool_perifericos),
 ]
 
@@ -442,6 +468,7 @@ def assistant_status():
     _, model = a.config.resolved()
     return {"configured": bool(a.ready), "provider": a.config.provider, "model": model,
             "providers": [c.provider for c in a.ready], "voice": bool(a.stt_ready),
+            "knowledge": [d for d in _kb().documents if d != "Introdução"],
             "tools": [t.name for t in ASSISTANT_TOOLS]}
 
 
