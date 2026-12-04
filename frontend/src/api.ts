@@ -261,7 +261,15 @@ export const savePeripheral = (machineId: number, p: PeripheralInput, id?: numbe
     ? send<Peripheral>('POST', `/api/machines/${machineId}/peripherals`, p)
     : send<Peripheral>('PUT', `/api/peripherals/${id}`, p)
 export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[]) =>
-  send<{ reply: string; tools_used: string[]; model: string }>('POST', '/api/assistant/chat', { messages })
+  send<{ reply: string; tools_used: string[]; model: string; provider: string }>('POST', '/api/assistant/chat', { messages })
+/** Voz -> texto: manda o áudio gravado direto no corpo (sem multipart). */
+export async function transcribeAudio(audio: Blob): Promise<string> {
+  const res = await fetch('/api/assistant/transcribe', {
+    method: 'POST', headers: { 'Content-Type': audio.type || 'audio/webm' }, body: audio,
+  })
+  if (!res.ok) throw new ApiError(await errorMessages(res))
+  return ((await res.json()) as { text: string }).text
+}
 export const deletePeripheral = (id: number) => send<void>('DELETE', `/api/peripherals/${id}`)
 
 export const saveMold = (m: MoldInput, id?: number) =>

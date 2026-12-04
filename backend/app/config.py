@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,8 +83,12 @@ class Settings:
     # pids dos processos da ponte: a proxima subida encerra as sobras de um Monitor que caiu feio
     cerhost_pidfile: str = _path(os.getenv("CERHOST_PIDFILE", "data/cerhost.pids"))
     # Auvo (tarefas dos técnicos). Vazio = integração desligada.
-    # Senhora Chen (assistente, teste): API compatível com a da OpenAI. groq, openrouter ou gemini.
+    # Senhora Chen (assistente, teste): API compatível com a da OpenAI. openai, groq, openrouter ou
+    # gemini; uma lista ("openai,groq") vira ordem de tentativa (o segundo é reserva do primeiro).
     ia_provider: str = os.getenv("IA_PROVIDER", "groq").strip().lower()
+    # Chave de cada provedor (OPENAI_API_KEY, GROQ_API_KEY...). IA_API_KEY vale para o primeiro.
+    ia_keys: dict = field(default_factory=lambda: {
+        p: os.getenv(f"{p.upper()}_API_KEY", "").strip() for p in ("openai", "groq", "openrouter", "gemini")})
     ia_api_key: str = os.getenv("IA_API_KEY", "").strip()
     ia_model: str = os.getenv("IA_MODEL", "").strip()
     ia_base_url: str = os.getenv("IA_BASE_URL", "").strip()

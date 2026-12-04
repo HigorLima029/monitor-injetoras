@@ -1,10 +1,14 @@
-import { Send, Sparkles, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Loader2, Mic, Send, Sparkles, Square, Trash2, Volume2, VolumeX } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { ApiError, askAssistant, usePoll } from './api'
+import { ApiError, askAssistant, transcribeAudio, usePoll } from './api'
+import { micSupported, useRecorder, useSpeaker } from './useVoice'
 
-interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; error?: boolean }
-interface Status { configured: boolean; provider: string; model: string; tools: string[] }
+interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; error?: boolean; voice?: boolean; provider?: string }
+interface Status { configured: boolean; provider: string; model: string; providers?: string[]; voice?: boolean; tools: string[] }
+
+const VOZ_KEY = 'chen.voz'
+const lerVozSalva = () => { try { return localStorage.getItem(VOZ_KEY) !== 'off' } catch { return true } }
 
 const TOOL_TEXT: Record<string, string> = {
   estado_atual: 'estado agora', producao: 'produção', paradas: 'paradas', oee: 'OEE', ordens: 'ordens',
@@ -26,20 +30,31 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
   const [msgs, setMsgs] = useState<Msg[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [vozLigada, setVozLigada] = useState(lerVozSalva)
   const endRef = useRef<HTMLDivElement>(null)
+  const speaker = useSpeaker()
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }) }, [msgs, busy])
 
-  const ask = async (q: string) => {
+  const msgsRef = useRef(msgs)
+  msgsRef.current = msgs
+
+  const ask = async (q: string, voice = false) => {
     const question = q.trim()
     if (!question || busy) return
-    const history = [...msgs.filter((m) => !m.error), { role: 'user' as const, content: question }]
-    setMsgs([...msgs, { role: 'user', content: question }])
+    speaker.silence()
+    setNotice('')
+    const cur0 = msgsRef.current
+    const history = [...cur0.filter((m) => !m.error), { role: 'user' as const, content: question }]
+    setMsgs([...cur0, { role: 'user', content: question, voice }])
     setText('')
     setBusy(true)
     try {
       const r = await askAssistant(history.map(({ role, content }) => ({ role, content })))
-      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used }])
+      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, provider: r.provider }])
+      if (voice && vozLigada) speaker.speak(r.reply)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Não consegui falar com a Senhora Chen agora.'
       setMsgs((cur) => [...cur, { role: 'assistant', content: msg, error: true }])
@@ -47,6 +62,37 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
       setBusy(false)
     }
   }
+  const askRef = useRef(ask)
+  askRef.current = ask
+
+  const onAudio = useCallback(async (audio: Blob) => {
+    setTranscribing(true)
+    try {
+      const said = await transcribeAudio(audio)
+      if (said) void askRef.current(said, true)
+      else setNotice('Não entendi o que foi falado. Tente de novo, mais perto do microfone.')
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Não consegui transformar a voz em texto agora.')
+    } finally {
+      setTranscribing(false)
+    }
+  }, [])
+  const recorder = useRecorder(onAudio, setNotice)
+  const toggleMic = () => {
+    if (recorder.recording) { recorder.stop(); return }
+    speaker.silence()
+    setNotice('')
+    void recorder.start()
+  }
+  const toggleVoz = () => {
+    const v = !vozLigada
+    setVozLigada(v)
+    if (!v) speaker.silence()
+    try { localStorage.setItem(VOZ_KEY, v ? 'on' : 'off') } catch { /* sem armazenamento: vale só nesta aba */ }
+  }
+  const canVoice = status?.configured && status.voice
+  const micOk = micSupported()
+
   const submit = (e: FormEvent) => { e.preventDefault(); void ask(text) }
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void ask(text) }
@@ -61,6 +107,13 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
           <p className="muted small">Pergunte sobre a produtividade de <b>{machineName}</b>. Ela só lê os dados do Monitor, nunca mexe na máquina.</p>
         </div>
         <span className="spacer" />
+        {speaker.supported && (
+          <button className="btn" onClick={toggleVoz} aria-pressed={vozLigada}
+            title={vozLigada ? 'Respostas a perguntas faladas são lidas em voz alta' : 'Leitura em voz alta desligada'}>
+            {vozLigada ? <Volume2 size={14} aria-hidden="true" /> : <VolumeX size={14} aria-hidden="true" />}
+            {vozLigada ? 'Voz ligada' : 'Voz desligada'}
+          </button>
+        )}
         {msgs.length > 0 && (
           <button className="btn" onClick={() => setMsgs([])} disabled={busy}><Trash2 size={14} aria-hidden="true" />Nova conversa</button>
         )}
@@ -68,8 +121,8 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
 
       {status && !status.configured && (
         <p className="chen-warn">
-          A Senhora Chen ainda não está configurada. No arquivo <code>.env</code> do servidor, coloque <code>IA_API_KEY=</code> com a
-          chave do Groq (console.groq.com) e reinicie o Monitor.
+          A Senhora Chen ainda não está configurada. No arquivo <code>.env</code> do servidor, coloque <code>OPENAI_API_KEY=</code> ou
+          <code>GROQ_API_KEY=</code> com a chave e reinicie o Monitor.
         </p>
       )}
 
@@ -87,11 +140,22 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
         {msgs.map((m, i) => (
           <div key={i} className={`chen-msg ${m.role}${m.error ? ' error' : ''}`}>
             <div className="chen-bubble">{m.content}</div>
-            {m.tools && m.tools.length > 0 && (
-              <span className="muted small">Consultou: {[...new Set(m.tools)].map((t) => TOOL_TEXT[t] ?? t).join(', ')}</span>
+            {m.role === 'user' && m.voice && <span className="muted small">falado</span>}
+            {m.role === 'assistant' && !m.error && (
+              <span className="chen-meta muted small">
+                {m.tools && m.tools.length > 0 && <>Consultou: {[...new Set(m.tools)].map((t) => TOOL_TEXT[t] ?? t).join(', ')}</>}
+                {speaker.supported && (
+                  <button className="chen-ouvir" onClick={() => (speaker.speaking ? speaker.silence() : speaker.speak(m.content))}
+                    aria-label={speaker.speaking ? 'Parar a leitura' : 'Ouvir esta resposta'} title={speaker.speaking ? 'Parar a leitura' : 'Ouvir esta resposta'}>
+                    {speaker.speaking ? <Square size={12} aria-hidden="true" /> : <Volume2 size={13} aria-hidden="true" />}
+                  </button>
+                )}
+              </span>
             )}
           </div>
         ))}
+        {recorder.recording && <div className="chen-msg user"><div className="chen-bubble chen-rec"><span className="chen-dot" aria-hidden="true" />Ouvindo… clique no quadrado para enviar</div></div>}
+        {transcribing && <div className="chen-msg user"><div className="chen-bubble muted">Entendendo o áudio…</div></div>}
         {busy && <div className="chen-msg assistant"><div className="chen-bubble muted">Consultando os dados…</div></div>}
         <div ref={endRef} />
       </div>
@@ -100,11 +164,31 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
         <label className="sr-only" htmlFor="chen-q">Pergunta para a Senhora Chen</label>
         <textarea id="chen-q" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
           maxLength={1500} placeholder="Ex.: quanto tempo a máquina ficou parada hoje?" disabled={status?.configured === false} />
+        {canVoice && (
+          <button type="button" className={`btn chen-mic${recorder.recording ? ' on' : ''}`} onClick={toggleMic}
+            disabled={busy || transcribing || !micOk}
+            aria-label={recorder.recording ? 'Parar e enviar a pergunta falada' : 'Perguntar por voz'}
+            title={!micOk ? 'O microfone só funciona com o Monitor aberto em https ou em localhost'
+              : recorder.recording ? 'Parar e enviar' : 'Perguntar por voz'}>
+            {transcribing ? <Loader2 size={16} className="spin" aria-hidden="true" />
+              : recorder.recording ? <Square size={16} aria-hidden="true" /> : <Mic size={16} aria-hidden="true" />}
+          </button>
+        )}
         <button className="btn primary" type="submit" disabled={busy || !text.trim() || status?.configured === false}>
           <Send size={14} aria-hidden="true" />Perguntar
         </button>
       </form>
-      {status?.configured && <p className="muted small chen-foot">IA: {status.provider} · {status.model}. Respostas podem errar; confira os números nas telas do Monitor.</p>}
+      {notice && <p className="chen-warn" role="status">{notice}</p>}
+      {canVoice && !micOk && (
+        <p className="muted small chen-foot">Para perguntar por voz, abra o Monitor em <code>localhost</code> ou por https; em outro endereço o navegador bloqueia o microfone.</p>
+      )}
+      {status?.configured && (
+        <p className="muted small chen-foot">
+          IA: {status.provider} · {status.model}
+          {status.providers && status.providers.length > 1 && <> (reserva: {status.providers.slice(1).join(', ')})</>}.
+          {' '}Respostas podem errar; confira os números nas telas do Monitor.
+        </p>
+      )}
     </section>
   )
 }

@@ -1,8 +1,11 @@
 """Senhora Chen: assistente de produtividade do Monitor (teste).
 
-Conversa com um modelo de linguagem por uma API compatível com a da OpenAI (Groq por padrão; dá
-para trocar por OpenRouter, Gemini ou outro só pelo .env). O modelo não recebe o banco inteiro:
-ele chama FERRAMENTAS de leitura que devolvem resumos dos dados da máquina aberta.
+Conversa com um modelo de linguagem por uma API compatível com a da OpenAI (OpenAI, Groq, OpenRouter
+ou Gemini, escolhidos pelo .env). Dá para listar mais de um provedor: se o primeiro falhar (sem
+internet, limite, chave recusada), a pergunta vai para o seguinte. O modelo não recebe o banco
+inteiro: ele chama FERRAMENTAS de leitura que devolvem resumos dos dados da máquina aberta.
+
+Voz: o áudio gravado no navegador vira texto pela API de transcrição do provedor (OpenAI ou Groq).
 
 IMPORTANTE: somente leitura. Nenhuma ferramenta manda comando à máquina ou muda cadastro.
 """
@@ -19,10 +22,18 @@ import httpx
 log = logging.getLogger("assistente")
 
 PROVIDERS = {
+    "openai": ("https://api.openai.com/v1", "gpt-5.4-mini"),
     "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
     "openrouter": ("https://openrouter.ai/api/v1", "openai/gpt-oss-120b:free"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
 }
+
+# Transcrição de voz (áudio -> texto). Só os provedores que têm o endpoint /audio/transcriptions.
+STT_MODELS = {"openai": "gpt-4o-mini-transcribe", "groq": "whisper-large-v3-turbo"}
+STT_PROMPT = "Pergunta sobre injetora plástica: produção, peças, ciclo, OEE, paradas, molde, ordem, alarme, Shini."
+MAX_AUDIO_BYTES = 8 * 1024 * 1024
+# Modelos de raciocínio da OpenAI só aceitam a temperatura padrão.
+NO_TEMPERATURE = {"openai"}
 
 MAX_TOOL_ROUNDS = 5
 MAX_HISTORY = 12  # mensagens anteriores da conversa que vão para o modelo
@@ -73,12 +84,34 @@ class AssistantConfig:
         base, model = self.resolved()
         return bool(self.api_key and base and model)
 
+    @property
+    def key_env(self) -> str:
+        return f"{self.provider.upper()}_API_KEY"
+
+
+def build_configs(providers: str, api_key: str = "", model: str = "", base_url: str = "",
+                  keys: dict[str, str] | None = None) -> list[AssistantConfig]:
+    """IA_PROVIDER pode ser uma lista ("openai,groq"): a ordem é a ordem de tentativa.
+
+    Chave de cada provedor: <PROVEDOR>_API_KEY (ex.: OPENAI_API_KEY, GROQ_API_KEY). IA_API_KEY,
+    IA_MODEL e IA_BASE_URL valem para o PRIMEIRO da lista (compatível com a configuração antiga).
+    """
+    keys = keys or {}
+    names = [p.strip().lower() for p in (providers or "groq").split(",") if p.strip()] or ["groq"]
+    out: list[AssistantConfig] = []
+    for i, name in enumerate(dict.fromkeys(names)):
+        first = i == 0
+        key = keys.get(name, "") or (api_key if first else "")
+        out.append(AssistantConfig(name, key, model if first else "", base_url if first else ""))
+    return out
+
 
 @dataclass
 class Reply:
     text: str
     tools_used: list[str] = field(default_factory=list)
     model: str = ""
+    provider: str = ""
 
 
 class AssistantError(Exception):
@@ -93,33 +126,64 @@ def _to_json(value: Any) -> str:
 
 
 class Assistant:
-    def __init__(self, config: AssistantConfig, tools: list[Tool], transport: httpx.AsyncBaseTransport | None = None):
-        self.config = config
+    def __init__(self, configs: list[AssistantConfig] | AssistantConfig, tools: list[Tool],
+                 transport: httpx.AsyncBaseTransport | None = None):
+        self.configs = [configs] if isinstance(configs, AssistantConfig) else list(configs)
         self.tools = {t.name: t for t in tools}
         self._transport = transport  # testes: transporte falso, sem rede
 
-    async def _complete(self, client: httpx.AsyncClient, messages: list[dict]) -> dict:
-        base, model = self.config.resolved()
-        body = {"model": model, "messages": messages, "tools": [t.spec() for t in self.tools.values()],
-                "tool_choice": "auto", "temperature": 0.2}
-        try:
-            r = await client.post(f"{base}/chat/completions", json=body,
-                                  headers={"Authorization": f"Bearer {self.config.api_key}"})
-        except httpx.TimeoutException:
-            raise AssistantError("A IA demorou demais para responder. Tente de novo.")
-        except httpx.HTTPError as exc:
-            raise AssistantError(f"Não consegui falar com a IA ({type(exc).__name__}). Confira a internet.")
+    @property
+    def config(self) -> AssistantConfig:
+        """Provedor principal (o primeiro configurado, ou o primeiro da lista)."""
+        ready = self.ready
+        return ready[0] if ready else (self.configs[0] if self.configs else AssistantConfig())
+
+    @property
+    def ready(self) -> list[AssistantConfig]:
+        return [c for c in self.configs if c.configured]
+
+    @property
+    def stt_ready(self) -> list[AssistantConfig]:
+        return [c for c in self.ready if c.provider in STT_MODELS and not c.base_url]
+
+    def _client(self, cfg: AssistantConfig) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=cfg.timeout, transport=self._transport)
+
+    @staticmethod
+    def _check(r: httpx.Response, cfg: AssistantConfig, model: str) -> None:
+        name = cfg.provider
         if r.status_code == 429:
-            raise AssistantError("Limite gratuito da IA atingido por agora. Espere um pouco e pergunte de novo.")
+            raise AssistantError(f"Limite da IA ({name}) atingido por agora. Espere um pouco e pergunte de novo.")
         if r.status_code in (401, 403):
-            raise AssistantError("A chave da IA foi recusada. Confira IA_API_KEY no .env.")
+            raise AssistantError(f"A chave da IA ({name}) foi recusada. Confira {cfg.key_env} no .env.")
+        if r.status_code == 404 or (r.status_code == 400 and "model" in r.text.lower()):
+            log.warning("IA %s respondeu %s: %s", name, r.status_code, r.text[:500])
+            raise AssistantError(f"O modelo {model} não está disponível no {name}. Ajuste IA_MODEL no .env.")
         if r.status_code >= 400:
-            log.warning("IA respondeu %s: %s", r.status_code, r.text[:500])
-            raise AssistantError(f"A IA respondeu com erro {r.status_code}.")
+            log.warning("IA %s respondeu %s: %s", name, r.status_code, r.text[:500])
+            raise AssistantError(f"A IA ({name}) respondeu com erro {r.status_code}.")
+
+    async def _post(self, client: httpx.AsyncClient, cfg: AssistantConfig, url: str, model: str, **kw) -> httpx.Response:
+        try:
+            r = await client.post(url, headers={"Authorization": f"Bearer {cfg.api_key}"}, **kw)
+        except httpx.TimeoutException:
+            raise AssistantError(f"A IA ({cfg.provider}) demorou demais para responder. Tente de novo.")
+        except httpx.HTTPError as exc:
+            raise AssistantError(f"Não consegui falar com a IA ({cfg.provider}, {type(exc).__name__}). Confira a internet.")
+        self._check(r, cfg, model)
+        return r
+
+    async def _complete(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict]) -> dict:
+        base, model = cfg.resolved()
+        body: dict[str, Any] = {"model": model, "messages": messages,
+                                "tools": [t.spec() for t in self.tools.values()], "tool_choice": "auto"}
+        if cfg.provider not in NO_TEMPERATURE:
+            body["temperature"] = 0.2
+        r = await self._post(client, cfg, f"{base}/chat/completions", model, json=body)
         try:
             return r.json()["choices"][0]["message"]
         except (ValueError, KeyError, IndexError):
-            raise AssistantError("Resposta inesperada da IA.")
+            raise AssistantError(f"Resposta inesperada da IA ({cfg.provider}).")
 
     def _run_tool(self, name: str, raw_args: str) -> str:
         tool = self.tools.get(name)
@@ -140,24 +204,36 @@ class Assistant:
             return _to_json({"erro": f"não consegui ler esses dados agora ({type(exc).__name__})"})
 
     async def ask(self, history: list[dict], machine_name: str) -> Reply:
-        if not self.config.configured:
-            raise AssistantError("A Senhora Chen ainda não está configurada (falta IA_API_KEY no .env).")
+        ready = self.ready
+        if not ready:
+            raise AssistantError("A Senhora Chen ainda não está configurada (falta a chave da IA no .env: OPENAI_API_KEY ou GROQ_API_KEY).")
         convo = [m for m in history if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)]
         convo = [{"role": m["role"], "content": m["content"][:MAX_USER_CHARS]} for m in convo][-MAX_HISTORY:]
         if not convo or convo[-1]["role"] != "user":
             raise AssistantError("Faça uma pergunta.")
+        errors: list[AssistantError] = []
+        for cfg in ready:  # o primeiro que responder ganha; os outros são reserva
+            try:
+                return await self._ask_one(cfg, convo, machine_name)
+            except AssistantError as exc:
+                log.warning("IA %s falhou: %s", cfg.provider, exc)
+                errors.append(exc)
+        raise errors[0] if len(errors) == 1 else AssistantError(" / ".join(str(e) for e in errors))
+
+    async def _ask_one(self, cfg: AssistantConfig, convo: list[dict], machine_name: str) -> Reply:
         now = time.strftime("%d/%m/%Y %H:%M", time.localtime())
         messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT.format(machine=machine_name, now=now)}]
         messages += convo
         used: list[str] = []
-        _, model = self.config.resolved()
-        async with httpx.AsyncClient(timeout=self.config.timeout, transport=self._transport) as client:
+        _, model = cfg.resolved()
+        async with self._client(cfg) as client:
             for _ in range(MAX_TOOL_ROUNDS):
-                msg = await self._complete(client, messages)
+                msg = await self._complete(client, cfg, messages)
                 calls = msg.get("tool_calls") or []
                 if not calls:
                     text = (msg.get("content") or "").strip()
-                    return Reply(text or "Não consegui montar uma resposta. Pode perguntar de outro jeito?", used, model)
+                    return Reply(text or "Não consegui montar uma resposta. Pode perguntar de outro jeito?",
+                                 used, model, cfg.provider)
                 messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
                 for call in calls:
                     fn = call.get("function") or {}
@@ -166,4 +242,35 @@ class Assistant:
                     messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "name": name,
                                      "content": self._run_tool(name, fn.get("arguments", "{}"))})
         return Reply("Precisei consultar dados demais para essa pergunta. Pode perguntar de forma mais direta?",
-                     used, model)
+                     used, model, cfg.provider)
+
+    async def transcribe(self, audio: bytes, mime: str = "audio/webm") -> str:
+        """Voz -> texto (português). Tenta os provedores com transcrição na ordem do .env."""
+        if not audio:
+            raise AssistantError("Não chegou áudio. Segure o botão e fale de novo.")
+        if len(audio) > MAX_AUDIO_BYTES:
+            raise AssistantError("Áudio longo demais. Faça uma pergunta curta (até uns 30 s).")
+        stt = self.stt_ready
+        if not stt:
+            raise AssistantError("A voz precisa de uma chave da OpenAI ou do Groq no .env.")
+        kind = (mime or "audio/webm").split(";")[0].strip().lower()
+        ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3",
+               "audio/wav": "wav", "audio/x-wav": "wav"}.get(kind, "webm")
+        errors: list[AssistantError] = []
+        for cfg in stt:
+            base, _ = cfg.resolved()
+            model = STT_MODELS[cfg.provider]
+            try:
+                async with self._client(cfg) as client:
+                    r = await self._post(client, cfg, f"{base}/audio/transcriptions", model,
+                                         files={"file": (f"pergunta.{ext}", audio, kind)},
+                                         data={"model": model, "language": "pt", "prompt": STT_PROMPT,
+                                               "response_format": "json"})
+                try:
+                    return str(r.json().get("text", "")).strip()
+                except ValueError:
+                    raise AssistantError(f"Resposta inesperada da transcrição ({cfg.provider}).")
+            except AssistantError as exc:
+                log.warning("transcrição %s falhou: %s", cfg.provider, exc)
+                errors.append(exc)
+        raise errors[0] if len(errors) == 1 else AssistantError(" / ".join(str(e) for e in errors))
