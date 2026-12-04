@@ -105,8 +105,8 @@ regra mais segura):
 """
 MAX_GUIDE_CHARS = 4000
 
-# Pergunta de falha: a 1a consulta é OBRIGATORIAMENTE ao manual (o modelo às vezes só lia o estado
-# da máquina e parava ali, sem buscar a documentação).
+# Pergunta de falha: o Monitor busca no manual ANTES de chamar o modelo (ele às vezes só lia o
+# estado da máquina e parava ali, sem abrir a documentação).
 MANUAL_TOOL = "manual_chen_hsong"
 FAULT_WORDS = re.compile(
     r"\b(falha|falhando|alarme|defeito|erro|problema|parou|travou|travad|nao (liga|funciona|inicia|injeta|fecha|abre)|"
@@ -216,6 +216,10 @@ class Assistant:
     def _check(r: httpx.Response, cfg: AssistantConfig, model: str) -> None:
         name = cfg.provider
         if r.status_code == 429:
+            log.warning("IA %s respondeu 429: %s", name, r.text[:500])
+            if "insufficient_quota" in r.text or "billing" in r.text.lower():
+                raise AssistantError(f"A conta da IA ({name}) está sem crédito ou cota. Quem administra a chave "
+                                     f"precisa liberar o pagamento no painel do {name}.")
             raise AssistantError(f"Limite da IA ({name}) atingido por agora. Espere um pouco e pergunte de novo.")
         if r.status_code in (401, 403):
             raise AssistantError(f"A chave da IA ({name}) foi recusada. Confira {cfg.key_env} no .env.")
@@ -224,7 +228,7 @@ class Assistant:
             raise AssistantError(f"O modelo {model} não está disponível no {name}. Ajuste IA_MODEL no .env.")
         if r.status_code >= 400:
             log.warning("IA %s respondeu %s: %s", name, r.status_code, r.text[:500])
-            raise AssistantError(f"A IA ({name}) respondeu com erro {r.status_code}.")
+            raise AssistantError(f"A IA ({name}) respondeu com erro {r.status_code}. Detalhes no log do Monitor.")
 
     async def _post(self, client: httpx.AsyncClient, cfg: AssistantConfig, url: str, model: str, **kw) -> httpx.Response:
         try:
@@ -236,12 +240,10 @@ class Assistant:
         self._check(r, cfg, model)
         return r
 
-    async def _complete(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict],
-                        force_tool: str = "") -> dict:
+    async def _complete(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict]) -> dict:
         base, model = cfg.resolved()
-        choice: Any = {"type": "function", "function": {"name": force_tool}} if force_tool else "auto"
         body: dict[str, Any] = {"model": model, "messages": messages,
-                                "tools": [t.spec() for t in self.tools.values()], "tool_choice": choice}
+                                "tools": [t.spec() for t in self.tools.values()], "tool_choice": "auto"}
         if cfg.provider not in NO_TEMPERATURE:
             body["temperature"] = 0.2
         r = await self._post(client, cfg, f"{base}/chat/completions", model, json=body)
@@ -294,10 +296,17 @@ class Assistant:
         used: list[str] = []
         _, model = cfg.resolved()
         async with self._client(cfg) as client:
-            force = MANUAL_TOOL if MANUAL_TOOL in self.tools and needs_manual(convo[-1]["content"]) else ""
+            if MANUAL_TOOL in self.tools and needs_manual(convo[-1]["content"]):
+                # O próprio Monitor faz a 1a busca no manual e entrega pronta, como se o modelo tivesse
+                # pedido. Forçar por tool_choice falhava no Groq (o modelo pedia outra ferramenta).
+                args = json.dumps({"busca": convo[-1]["content"][:300]}, ensure_ascii=False)
+                call = {"id": "busca_manual_0", "type": "function", "function": {"name": MANUAL_TOOL, "arguments": args}}
+                messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
+                messages.append({"role": "tool", "tool_call_id": call["id"], "name": MANUAL_TOOL,
+                                 "content": self._run_tool(MANUAL_TOOL, args)})
+                used.append(MANUAL_TOOL)
             for _ in range(MAX_TOOL_ROUNDS):
-                msg = await self._complete(client, cfg, messages, force)
-                force = ""
+                msg = await self._complete(client, cfg, messages)
                 calls = msg.get("tool_calls") or []
                 if not calls:
                     text = (msg.get("content") or "").strip()
