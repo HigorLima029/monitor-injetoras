@@ -92,6 +92,8 @@ class Settings:
     ia_api_key: str = os.getenv("IA_API_KEY", "").strip()
     ia_model: str = os.getenv("IA_MODEL", "").strip()
     ia_base_url: str = os.getenv("IA_BASE_URL", "").strip()
+    # Manuais e catálogos Chen Hsong em .txt/.md para a Senhora Chen (fora do git: repositório público).
+    conhecimento_dir: str = _path(os.getenv("CONHECIMENTO_DIR", "data/conhecimento"))
     auvo_api_key: str = os.getenv("AUVO_API_KEY", "").strip()
     auvo_api_token: str = os.getenv("AUVO_API_TOKEN", "").strip()
     auvo_base_url: str = os.getenv("AUVO_BASE_URL", "https://api.auvo.com.br/v2").strip().rstrip("/")

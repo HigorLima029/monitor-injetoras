@@ -5,7 +5,7 @@ import { ApiError, askAssistant, transcribeAudio, usePoll } from './api'
 import { micSupported, useRecorder, useSpeaker } from './useVoice'
 
 interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; error?: boolean; voice?: boolean; provider?: string }
-interface Status { configured: boolean; provider: string; model: string; providers?: string[]; voice?: boolean; tools: string[] }
+interface Status { configured: boolean; provider: string; model: string; providers?: string[]; voice?: boolean; tools: string[]; knowledge?: string[] }
 
 const VOZ_KEY = 'chen.voz'
 const lerVozSalva = () => { try { return localStorage.getItem(VOZ_KEY) !== 'off' } catch { return true } }
@@ -13,6 +13,7 @@ const lerVozSalva = () => { try { return localStorage.getItem(VOZ_KEY) !== 'off'
 const TOOL_TEXT: Record<string, string> = {
   estado_atual: 'estado agora', producao: 'produção', paradas: 'paradas', oee: 'OEE', ordens: 'ordens',
   alarmes: 'alarmes', parametros_alterados: 'parâmetros', perifericos: 'periféricos',
+  manual_chen_hsong: 'manuais Chen Hsong',
 }
 
 const SUGESTOES = [
@@ -22,6 +23,8 @@ const SUGESTOES = [
   'Qual o OEE do turno e onde está a maior perda?',
   'A ordem atual termina hoje?',
   'O Shini teve falta de material hoje?',
+  'O que significa o alarme 9 da B&R SmartMold 9?',
+  'Qual a força de fechamento da JM208 MK6 PRO?',
 ]
 
 /** Senhora Chen (teste): perguntas sobre a máquina aberta. Só leitura. */
@@ -129,7 +132,7 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
       <div className="chen-log" role="log" aria-live="polite">
         {msgs.length === 0 && (
           <div className="chen-empty">
-            <p>Olá! Sou a Senhora Chen. Posso responder sobre produção, paradas, OEE, ordens, alarmes, parâmetros e periféricos da máquina aberta.</p>
+            <p>Olá! Sou a Senhora Chen. Posso responder sobre produção, paradas, OEE, ordens, alarmes, parâmetros e periféricos da máquina aberta, e tirar dúvidas técnicas pelos manuais e catálogos Chen Hsong.</p>
             <div className="chen-sugs">
               {SUGESTOES.map((s) => (
                 <button key={s} className="chip-btn" onClick={() => void ask(s)} disabled={busy || status?.configured === false}>{s}</button>
@@ -186,6 +189,7 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
         <p className="muted small chen-foot">
           IA: {status.provider} · {status.model}
           {status.providers && status.providers.length > 1 && <> (reserva: {status.providers.slice(1).join(', ')})</>}.
+          {status.knowledge && status.knowledge.length > 0 && <> Manuais: {status.knowledge.length} documentos.</>}
           {' '}Respostas podem errar; confira os números nas telas do Monitor.
         </p>
       )}

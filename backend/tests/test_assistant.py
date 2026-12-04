@@ -10,6 +10,32 @@ from app.manager import MachineManager
 from tests.test_api_machines import _settings
 
 
+MANUAL = """ESPECIALISTA
+# Alarmes por controlador e drive
+
+Fonte dos dois recortes: Manuais_geral.pdf.
+
+## B&R SmartMold 9
+
+| 581 | 8 tempo de ciclo excedido · 9 tempo de ejeção excedido · 13 nível baixo de lubrificante principal · 14 filtro de óleo sujo |
+
+## Inovance ES810
+
+| E.400.0 | Sobretensão no circuito principal | 893, descrição 902 |
+
+# JM MK6 PRO
+
+Fonte original: ChenHsong JM MK6PRO(2).pdf.
+
+## Página PDF 9
+
+```text
+JM208-MK6 PRO   Força de fechamento   kN   2080
+Diâmetro da rosca   mm   40   45   50
+```
+"""
+
+
 class FakeLLM:
     """Imita /chat/completions: na 1a chamada pede ferramentas, na 2a responde com texto."""
 
@@ -41,6 +67,10 @@ def api(tmp_path):
     store.set_active(a)
     settings = _settings(tmp_path)
     settings.ia_provider, settings.ia_api_key, settings.ia_model, settings.ia_base_url = "groq", "chave-teste", "", ""
+    kb = tmp_path / "conhecimento"
+    kb.mkdir()
+    (kb / "manual.txt").write_text(MANUAL, encoding="utf-8")
+    settings.conhecimento_dir = str(kb)
     main.app.state.manager = MachineManager(store, settings)
     fake = FakeLLM()
     main.app.state.assistant_transport = httpx.MockTransport(fake)
@@ -81,7 +111,8 @@ def test_conversa_com_ferramentas(api):
 
 def test_todas_as_ferramentas_rodam(api):
     client, fake, _ = api
-    fake.calls = [(t.name, {}) for t in main.ASSISTANT_TOOLS] + [("nao_existe", {}), ("producao", {"horas": "abc", "x": 1})]
+    fake.calls = [(t.name, {"busca": "ejeção"} if t.name == "manual_chen_hsong" else {})
+                  for t in main.ASSISTANT_TOOLS] + [("nao_existe", {}), ("producao", {"horas": "abc", "x": 1})]
     r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Resumo geral"}]})
     assert r.status_code == 200, r.text
     tool_msgs = [m for m in fake.requests[-1]["body"]["messages"] if m["role"] == "tool"]
@@ -189,3 +220,38 @@ def test_transcricao_reserva_e_erros(api):
     client = _use(api, "openrouter", {"openrouter": "or-1"}, r)
     resp = client.post("/api/assistant/transcribe", content=b"x")
     assert resp.status_code == 503 and "voz" in resp.json()["detail"].lower()
+
+
+def test_manual_chen_hsong(api):
+    client, fake, _ = api
+    fake.calls = [("manual_chen_hsong", {"busca": "alarme 9 ejeção", "familia": "B&R SmartMold 9"}),
+                  ("manual_chen_hsong", {"busca": "E.400.0"}),
+                  ("manual_chen_hsong", {"busca": "força de fechamento JM208", "familia": "JM MK6 PRO"}),
+                  ("manual_chen_hsong", {"busca": "xyzw"})]
+    assert client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "alarme 9?"}]}).status_code == 200
+    outs = [json.loads(m["content"]) for m in fake.requests[-1]["body"]["messages"] if m["role"] == "tool"]
+    first = outs[0]["trechos"][0]
+    assert first["secao"] == "B&R SmartMold 9" and "ejeção" in first["trecho"] and first["arquivo_original"] == "Manuais_geral.pdf"
+    assert outs[1]["trechos"][0]["secao"] == "Inovance ES810"
+    pro = outs[2]["trechos"][0]
+    assert pro["documento"] == "JM MK6 PRO" and pro["secao"] == "Página PDF 9" and "```" not in pro["trecho"]
+    assert "nada encontrado" in outs[3]["resultado"]
+    st = client.get("/api/assistant/status").json()
+    assert st["knowledge"] == ["Alarmes por controlador e drive", "JM MK6 PRO"]
+
+
+def test_sem_manuais_avisa(api, tmp_path):
+    client, fake, settings = api
+    settings.conhecimento_dir = str(tmp_path / "nao-existe")
+    fake.calls = [("manual_chen_hsong", {"busca": "alarme"})]
+    client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "alarme?"}]})
+    out = json.loads([m for m in fake.requests[-1]["body"]["messages"] if m["role"] == "tool"][0]["content"])
+    assert "CONHECIMENTO_DIR" in out["erro"]
+
+
+def test_prompt_conhece_o_criador(api):
+    client, fake, _ = api
+    fake.calls = []
+    client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "quem te criou?"}]})
+    system = fake.requests[-1]["body"]["messages"][0]["content"]
+    assert "Higor" in system and "manual_chen_hsong" in system
