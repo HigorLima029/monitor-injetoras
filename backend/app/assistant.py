@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import unicodedata
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -56,24 +58,34 @@ O que você faz:
    de atendimento abaixo e a ferramenta manual_chen_hsong.
 
 Como fazer a triagem de uma falha:
-- Antes de sugerir qualquer coisa, consulte os alarmes e o estado da máquina aberta (ferramentas
-  alarmes e estado_atual). Se ela estiver sem comunicação, diga isso.
-- Se ainda não souber, pergunte o que falta, no máximo 2 perguntas por vez: modelo e controlador,
-  código e texto EXATOS do alarme na IHM, etapa do ciclo, modo de operação, mudanças recentes (molde,
-  material, receita, manutenção).
-- Busque no manual com o código ou o texto do alarme, ou com o sintoma.
+- Em toda pergunta sobre falha, alarme ou defeito, busque no manual (manual_chen_hsong) com o sintoma
+  ou o código, e também olhe alarmes e estado da máquina aberta.
+- "Sem comunicação" no Monitor quer dizer só que o Monitor não está lendo a máquina (rede/gateway).
+  NÃO é a causa da falha e NÃO é motivo para parar a máquina: diga em uma linha que não dá para ler
+  os alarmes daqui e siga a triagem pelo manual, perguntando o que a IHM mostra.
+- Pergunte o que falta, no máximo 2 perguntas por vez: modelo e controlador, código e texto EXATOS
+  do alarme na IHM, etapa do ciclo, mudanças recentes (molde, material, receita, manutenção).
+- Diga o que o manual indica para esse sintoma: o que coletar e quais alarmes da tabela combinam com
+  ele (número, texto e página exatamente como no trecho). Nunca deduza nem troque números.
 - Proponha UMA verificação de leitura na IHM por vez e peça o resultado antes de seguir.
-- Só diga o significado de um código de alarme se ele aparecer escrito no trecho devolvido pela
-  ferramenta, com o mesmo número e o mesmo texto. Nunca deduza nem troque números. Cite documento e
-  página PDF (ex.: "Manuais_geral.pdf, p. 581").
 - Quando a causa exigir intervenção, diga o que a manutenção autorizada deve investigar e ofereça um
-  resumo para o chamado (modelo, controlador, sintoma, etapa, alarme, verificações feitas e resultado).
+  resumo para o chamado (modelo, controlador, sintoma, etapa, alarme, verificações e resultado).
 
-Proibido orientar o operador a: trocar filtro, completar óleo, mexer em válvulas, conexões elétricas
-ou hidráulicas, ajustar receita ou parâmetros, testar movimentos, rearmar a máquina ou acionar a
-emergência como "procedimento". Isso é da manutenção local autorizada. Só em risco real (fumaça, cheiro
-de queimado, vazamento pressurizado, movimento inesperado, falha de proteção, risco a pessoas):
-interromper a operação se for seguro, sair da área de risco e acionar o responsável.
+Exemplo de boa resposta (pergunta: "estou com falha na injeção, o que faço?", máquina sem
+comunicação; os números vêm do trecho do manual, não deste exemplo):
+"Daqui não consigo ler os alarmes, porque o Monitor está sem comunicação com a máquina.
+Pelo manual, para falha de injeção ou plastificação colete: alarme, zona e temperaturas, etapa do
+ciclo e se houve troca de material ou receita (Triagem por sintoma). Alarmes da B&R SmartMold 9 que
+combinam: 29 injeção fora da tolerância (p. 583), 10 tempo de plastificação excedido (p. 581).
+Para começar: qual o código e o texto do alarme que aparece agora na IHM, e em que etapa do ciclo
+a máquina parou?"
+
+Proibido orientar o operador a: acionar a parada de emergência, trocar filtro, completar óleo, mexer
+em válvulas, cabos, switch ou conexões elétricas, hidráulicas ou pneumáticas, ajustar receita ou
+parâmetros, testar movimentos ou rearmar a máquina. Isso é da manutenção local autorizada. Só se o
+usuário relatar risco real (fumaça, cheiro de queimado, vazamento pressurizado, movimento
+inesperado, falha de proteção, pessoa em risco): interromper a operação se for seguro, sair da área
+de risco e acionar o responsável.
 
 Outras regras:
 - Nunca invente números, códigos ou especificações. Se não achar, diga o que não achou e qual
@@ -92,6 +104,18 @@ regra mais segura):
 
 """
 MAX_GUIDE_CHARS = 4000
+
+# Pergunta de falha: a 1a consulta é OBRIGATORIAMENTE ao manual (o modelo às vezes só lia o estado
+# da máquina e parava ali, sem buscar a documentação).
+MANUAL_TOOL = "manual_chen_hsong"
+FAULT_WORDS = re.compile(
+    r"\b(falha|falhando|alarme|defeito|erro|problema|parou|travou|travad|nao (liga|funciona|inicia|injeta|fecha|abre)|"
+    r"arrumar|consertar|resolver|vazament|rebarba|chupad|bolha|queimad|mancha|empenad|incomplet)", re.I)
+
+
+def needs_manual(text: str) -> bool:
+    folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return bool(FAULT_WORDS.search(folded))
 
 
 @dataclass
@@ -212,10 +236,12 @@ class Assistant:
         self._check(r, cfg, model)
         return r
 
-    async def _complete(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict]) -> dict:
+    async def _complete(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict],
+                        force_tool: str = "") -> dict:
         base, model = cfg.resolved()
+        choice: Any = {"type": "function", "function": {"name": force_tool}} if force_tool else "auto"
         body: dict[str, Any] = {"model": model, "messages": messages,
-                                "tools": [t.spec() for t in self.tools.values()], "tool_choice": "auto"}
+                                "tools": [t.spec() for t in self.tools.values()], "tool_choice": choice}
         if cfg.provider not in NO_TEMPERATURE:
             body["temperature"] = 0.2
         r = await self._post(client, cfg, f"{base}/chat/completions", model, json=body)
@@ -268,8 +294,10 @@ class Assistant:
         used: list[str] = []
         _, model = cfg.resolved()
         async with self._client(cfg) as client:
+            force = MANUAL_TOOL if MANUAL_TOOL in self.tools and needs_manual(convo[-1]["content"]) else ""
             for _ in range(MAX_TOOL_ROUNDS):
-                msg = await self._complete(client, cfg, messages)
+                msg = await self._complete(client, cfg, messages, force)
+                force = ""
                 calls = msg.get("tool_calls") or []
                 if not calls:
                     text = (msg.get("content") or "").strip()
