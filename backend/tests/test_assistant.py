@@ -233,7 +233,7 @@ def test_manual_chen_hsong(api):
                   ("manual_chen_hsong", {"busca": "E.400.0"}),
                   ("manual_chen_hsong", {"busca": "força de fechamento JM208", "familia": "JM MK6 PRO"}),
                   ("manual_chen_hsong", {"busca": "xyzw"})]
-    assert client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "alarme 9?"}]}).status_code == 200
+    assert client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "consulta o manual"}]}).status_code == 200
     outs = [json.loads(m["content"]) for m in fake.requests[-1]["body"]["messages"] if m["role"] == "tool"]
     first = outs[0]["trechos"][0]
     assert first["secao"] == "B&R SmartMold 9" and "ejeção" in first["trecho"] and first["arquivo_original"] == "Manuais_geral.pdf"
@@ -266,16 +266,24 @@ def test_prompt_conhece_o_criador(api):
 
 def test_pergunta_de_falha_busca_no_manual_primeiro(api):
     client, fake, _ = api
-    fake.calls = [("manual_chen_hsong", {"busca": "falha injeção"})]
-    client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "estou com falha na injeção, o que faço?"}]})
-    first, second = fake.requests[-2:]
-    assert first["body"]["tool_choice"] == {"type": "function", "function": {"name": "manual_chen_hsong"}}
-    assert second["body"]["tool_choice"] == "auto"
-    system = first["body"]["messages"][0]["content"]
+    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "estou com alarme de ejeção, o que faço?"}]})
+    assert r.json()["tools_used"] == ["manual_chen_hsong"]
+    first = fake.requests[0]["body"]
+    assert first["tool_choice"] == "auto"  # nada de forçar ferramenta (o Groq recusava)
+    pre = [m for m in first["messages"] if m["role"] == "tool"]
+    assert len(pre) == 1 and pre[0]["name"] == "manual_chen_hsong" and "trechos" in json.loads(pre[0]["content"])
+    system = first["messages"][0]["content"]
     assert "NÃO é a causa da falha" in system and "acionar a parada de emergência" in system
+
+
+def test_openai_sem_credito_avisa_certo(api):
+    r = Router({"api.openai.com": lambda req: httpx.Response(429, json={"error": {"code": "insufficient_quota"}})})
+    client = _use(api, "openai", {"openai": "sk-1"}, r)
+    resp = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "oi"}]})
+    assert resp.status_code == 503 and "sem crédito" in resp.json()["detail"]
 
 
 def test_pergunta_de_dados_nao_forca_o_manual(api):
     client, fake, _ = api
     client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Quanto produziu hoje?"}]})
-    assert fake.requests[0]["body"]["tool_choice"] == "auto"
+    assert not [m for m in fake.requests[0]["body"]["messages"] if m["role"] == "tool"]
