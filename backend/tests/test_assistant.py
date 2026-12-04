@@ -262,3 +262,20 @@ def test_prompt_conhece_o_criador(api):
     assert "Higor" in system and "manual_chen_hsong" in system
     assert "Guia de atendimento" in system and "verificações de leitura" in system
     assert "dados simulados" in system  # tipo de conexão da máquina aberta
+
+
+def test_pergunta_de_falha_busca_no_manual_primeiro(api):
+    client, fake, _ = api
+    fake.calls = [("manual_chen_hsong", {"busca": "falha injeção"})]
+    client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "estou com falha na injeção, o que faço?"}]})
+    first, second = fake.requests[-2:]
+    assert first["body"]["tool_choice"] == {"type": "function", "function": {"name": "manual_chen_hsong"}}
+    assert second["body"]["tool_choice"] == "auto"
+    system = first["body"]["messages"][0]["content"]
+    assert "NÃO é a causa da falha" in system and "acionar a parada de emergência" in system
+
+
+def test_pergunta_de_dados_nao_forca_o_manual(api):
+    client, fake, _ = api
+    client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Quanto produziu hoje?"}]})
+    assert fake.requests[0]["body"]["tool_choice"] == "auto"
