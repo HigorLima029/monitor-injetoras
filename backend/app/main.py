@@ -25,6 +25,7 @@ from . import reports
 from .auvo import AuvoClient
 from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
+from .assistant import Assistant, AssistantConfig, AssistantError, Tool
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
@@ -278,6 +279,179 @@ def peripheral_events(hours: float = Query(24, ge=1, le=24 * 31)):
     c = _c(app)
     return {"events": c.storage.peripheral_events(time.time() - hours * 3600)}
 
+
+
+# ---- Senhora Chen (assistente de produtividade, teste) ------------------------
+# As ferramentas só LEEM dados da máquina aberta e devolvem resumos pequenos para a IA.
+def _hm(ts: float | None) -> str | None:
+    return None if ts is None else datetime.fromtimestamp(ts).strftime("%d/%m %H:%M")
+
+
+def _rnd(v, n: int = 1):
+    return round(v, n) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def _hours_arg(h, default: float, maximum: float = 24 * 7) -> float:
+    try:
+        h = float(h)
+    except (TypeError, ValueError):
+        return default
+    return min(max(h, 1.0), maximum)
+
+
+def _tool_estado_atual() -> dict:
+    c, m, mgr = _c(app), _machine(app), _mgr(app)
+    st, vals = c.status(), c.values
+    kpis = {}
+    for tag, meta in KPI_META.items():
+        v = vals.get(tag)
+        if v is not None and meta["group"] != "temperatura":
+            kpis[meta["label"]] = f"{_rnd(v, 2)} {meta['unit']}".strip()
+    zonas = [{"zona": z[0], "atual_C": _rnd(vals.get(z[1])), "programado_C": _rnd(vals.get(z[2]))}
+             for z in _zones() if vals.get(z[1]) is not None]
+    mold = mgr.store.mounted_mold(m.id)
+    running = [o for o in mgr.store.list_orders(m.id) if o.status == RUNNING]
+    return {
+        "maquina": m.name, "tipo": m.kind, "comunicando": st["connected"], "estado": st["state"],
+        "ultima_leitura": _hm(st["last_ok"]),
+        "alarmes_ativos": [alarm_label(t) for t in st["active_alarms"]],
+        "indicadores": kpis, "temperaturas_canhao": zonas,
+        "molde": ({"codigo": mold.get("code"), "cavidades_ativas": mold.get("active_cavities"),
+                   "ciclo_padrao_s": mold.get("std_cycle")} if mold else None),
+        "ordem_em_andamento": ({"ordem": running[0].code, "produto": running[0].product,
+                                "planejado": running[0].planned, "produzido": int(running[0].produced)}
+                               if running else None),
+    }
+
+
+def _tool_producao(horas: float = 8) -> dict:
+    h = _hours_arg(horas, 8)
+    r = production(hours=h)
+    por_hora = [{"inicio": _hm(b), "pecas": int(v)} for b, v in r["per_bucket"]][-48:]
+    return {"periodo_h": h, "pecas_produzidas": int(r["produced"]), "pecas_ruins": int(r["bad"]),
+            "ciclo_medio_s": _rnd(r["avg_cycle"], 2), "intervalo_min": r["bucket_seconds"] // 60,
+            "por_intervalo": por_hora}
+
+
+def _tool_paradas(horas: float = 24) -> dict:
+    h = _hours_arg(horas, 24)
+    r = stops(hours=h)
+    return {
+        "periodo_h": h, "paradas": len(r["stops"]), "tempo_parado_min": _rnd(r["total_seconds"] / 60),
+        "sem_motivo": r["unclassified"],
+        "por_motivo": [{"motivo": a["label"], "minutos": _rnd(a["seconds"] / 60), "vezes": a["count"]}
+                       for a in r["summary"][:8]],
+        "ultimas": [{"inicio": _hm(x["started"]), "minutos": _rnd(x["duration"] / 60),
+                     "motivo": x["reason_label"] or "sem motivo", "em_andamento": x["open"]}
+                    for x in r["stops"][:6]],
+    }
+
+
+def _tool_oee(periodo: str = "atual") -> dict:
+    p = periodo if periodo in ("atual", "hoje", "8h", "24h") else "atual"
+    r = oee(period=p)
+    pct = lambda v: None if v is None else round(v * 100, 1)
+    return {"periodo": r["label"], "oee_pct": pct(r["oee"]), "disponibilidade_pct": pct(r["availability"]),
+            "desempenho_pct": pct(r["performance"]), "qualidade_pct": pct(r["quality"]),
+            "produzindo_min": round(r["run_seconds"] / 60), "parada_nao_planejada_min": round(r["unplanned_stop_seconds"] / 60),
+            "parada_planejada_min": round(r["planned_stop_seconds"] / 60), "sem_comunicacao_min": round(r["no_comm_seconds"] / 60),
+            "ciclos": r["cycles"], "pecas": r["pieces"], "pecas_ruins": r["bad"], "avisos": r["warnings"]}
+
+
+def _tool_ordens() -> dict:
+    m = _machine(app)
+    out = []
+    for o in list_orders(machine_id=m.id)["orders"]:
+        if o["status"] in ("done", "concluida", "finished"):
+            continue
+        eta = o.get("eta_seconds")
+        out.append({"ordem": o["code"], "produto": o.get("product"), "status": o["status"],
+                    "planejado": o["planned"], "produzido": o["produced"], "faltam": o["remaining"],
+                    "progresso_pct": o["progress"], "ritmo_pecas_h": o.get("rate_per_hour"),
+                    "previsao_termino_h": None if eta is None else round(eta / 3600, 1)})
+    return {"ordens_abertas": out[:10]}
+
+
+def _tool_alarmes(horas: float = 24) -> dict:
+    h = _hours_arg(horas, 24)
+    r = alarms(hours=h)
+    count: dict[str, int] = {}
+    for e in r["events"]:
+        count[e["label"]] = count.get(e["label"], 0) + 1
+    return {"periodo_h": h, "ativos_agora": [a["label"] for a in r["active"]],
+            "ocorrencias": len(r["events"]),
+            "mais_frequentes": [{"alarme": k, "vezes": v} for k, v in sorted(count.items(), key=lambda x: -x[1])[:8]],
+            "ultimos": [{"alarme": e["label"], "inicio": _hm(e.get("started") or e.get("ts")),
+                         "fim": _hm(e.get("ended"))} for e in r["events"][:8]]}
+
+
+def _tool_parametros(horas: float = 24) -> dict:
+    h = _hours_arg(horas, 24)
+    rows = param_changes(hours=h)["changes"]
+    return {"periodo_h": h, "alteracoes": len(rows),
+            "ultimas": [{"quando": _hm(x.get("ts")), "parametro": x.get("label"), "antes": _rnd(x.get("old")),
+                         "depois": _rnd(x.get("new"))} for x in rows[:15]]}
+
+
+def _tool_perifericos() -> dict:
+    live_ = _mgr(app).peripherals_live()
+    ev = _c(app).storage.peripheral_events(time.time() - 24 * 3600)
+    return {
+        "perifericos": [{"nome": p["name"], "tipo": p["kind_label"], "estado": p["estado"], "situacao": p["state"],
+                         "comunicando": p["connected"], "alarmes_ativos": p["active_events"]} for p in live_],
+        "eventos_24h": [{"periferico": e["peripheral_name"], "evento": e["label"], "inicio": _hm(e["started"]),
+                         "fim": _hm(e["ended"])} for e in ev[:10]],
+    }
+
+
+_H = {"type": "object", "properties": {"horas": {"type": "number", "description": "período em horas (1 a 168)"}}}
+_NONE = {"type": "object", "properties": {}}
+ASSISTANT_TOOLS = [
+    Tool("estado_atual", "Situação agora da injetora aberta: comunicação, estado, alarmes ativos, indicadores do último ciclo, temperaturas, molde e ordem em andamento.", _NONE, _tool_estado_atual),
+    Tool("producao", "Peças produzidas, peças ruins e ciclo médio no período, com peças por intervalo (hora).", _H, _tool_producao),
+    Tool("paradas", "Paradas no período: tempo parado, quantidade, paradas sem motivo e tempo por motivo.", _H, _tool_paradas),
+    Tool("oee", "OEE e suas três partes (disponibilidade, desempenho, qualidade) com os tempos de perda.",
+         {"type": "object", "properties": {"periodo": {"type": "string", "enum": ["atual", "hoje", "8h", "24h"],
+                                                       "description": "atual = turno atual (ou hoje sem turnos)"}}}, _tool_oee),
+    Tool("ordens", "Ordens de produção abertas da máquina: planejado, produzido, faltam, ritmo e previsão de término.", _NONE, _tool_ordens),
+    Tool("alarmes", "Alarmes ativos agora e ocorrências no período, com os mais frequentes.", _H, _tool_alarmes),
+    Tool("parametros_alterados", "Alterações de parâmetros da máquina no período (antes e depois).", _H, _tool_parametros),
+    Tool("perifericos", "Periféricos ligados à máquina (ex.: alimentador Shini): estado agora e eventos das últimas 24 h.", _NONE, _tool_perifericos),
+]
+
+
+def _assistant() -> Assistant:
+    s = _mgr(app).settings
+    cfg = AssistantConfig(getattr(s, "ia_provider", "groq"), getattr(s, "ia_api_key", ""),
+                          getattr(s, "ia_model", ""), getattr(s, "ia_base_url", ""))
+    return Assistant(cfg, ASSISTANT_TOOLS, transport=getattr(app.state, "assistant_transport", None))
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatIn(BaseModel):
+    messages: list[ChatMessage]
+
+
+@app.get("/api/assistant/status")
+def assistant_status():
+    a = _assistant()
+    _, model = a.config.resolved()
+    return {"configured": a.config.configured, "provider": a.config.provider, "model": model,
+            "tools": [t.name for t in ASSISTANT_TOOLS]}
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(body: ChatIn):
+    m = _machine(app)
+    try:
+        reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], m.name)
+    except AssistantError as exc:
+        raise HTTPException(503, str(exc))
+    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model}
 
 # ---- moldes ------------------------------------------------------------
 class MoldIn(BaseModel):

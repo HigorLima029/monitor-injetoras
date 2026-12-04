@@ -83,6 +83,11 @@ class Settings:
     # pids dos processos da ponte: a proxima subida encerra as sobras de um Monitor que caiu feio
     cerhost_pidfile: str = _path(os.getenv("CERHOST_PIDFILE", "data/cerhost.pids"))
     # Auvo (tarefas dos técnicos). Vazio = integração desligada.
+    # Senhora Chen (assistente, teste): API compatível com a da OpenAI. groq, openrouter ou gemini.
+    ia_provider: str = os.getenv("IA_PROVIDER", "groq").strip().lower()
+    ia_api_key: str = os.getenv("IA_API_KEY", "").strip()
+    ia_model: str = os.getenv("IA_MODEL", "").strip()
+    ia_base_url: str = os.getenv("IA_BASE_URL", "").strip()
     auvo_api_key: str = os.getenv("AUVO_API_KEY", "").strip()
     auvo_api_token: str = os.getenv("AUVO_API_TOKEN", "").strip()
     auvo_base_url: str = os.getenv("AUVO_BASE_URL", "https://api.auvo.com.br/v2").strip().rstrip("/")

@@ -260,6 +260,8 @@ export const savePeripheral = (machineId: number, p: PeripheralInput, id?: numbe
   id === undefined
     ? send<Peripheral>('POST', `/api/machines/${machineId}/peripherals`, p)
     : send<Peripheral>('PUT', `/api/peripherals/${id}`, p)
+export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[]) =>
+  send<{ reply: string; tools_used: string[]; model: string }>('POST', '/api/assistant/chat', { messages })
 export const deletePeripheral = (id: number) => send<void>('DELETE', `/api/peripherals/${id}`)
 
 export const saveMold = (m: MoldInput, id?: number) =>
