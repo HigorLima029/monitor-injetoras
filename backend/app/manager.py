@@ -13,7 +13,7 @@ from .collector import Collector
 from .em63 import Em63Source
 from .inovance import InovanceSource
 from .machines import Machine, MachineStore
-from .peripherals import PeripheralWatcher
+from .peripherals import DemoShiniSource, PeripheralWatcher
 from .sources import OpcUaSource, SimulatedSource
 from .storage import Storage
 from .vnc_hub import VncHub
@@ -249,12 +249,15 @@ class MachineManager:
         if self.machine is None or self.collector is None:
             return
         poll = getattr(self.settings, "poll_seconds", 5)
+        factory = self.peripheral_source_factory
+        if factory is None and self.machine.kind == "demo":
+            factory = lambda p: DemoShiniSource()  # máquina simulada: periférico simulado também
         for p in self.store.list_peripherals(self.machine.id):
             if not p.enabled or p.id in self.peripherals:
                 continue
             try:
                 w = PeripheralWatcher(p, self.collector.storage, poll_seconds=poll,
-                                      source_factory=self.peripheral_source_factory)
+                                      source_factory=factory)
                 w.start()
                 self.peripherals[p.id] = w
             except Exception:  # periférico nunca impede a máquina de abrir

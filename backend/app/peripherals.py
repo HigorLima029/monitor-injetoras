@@ -260,6 +260,77 @@ class ShiniSource:
         return {name[len("Shini."):]: v for name, v in zip(SHINI_NODES, values)}
 
 
+# ---- Shini simulado (modo demo) ---------------------------------------------
+DEMO_PARAMS = {"TempoSuccao": 15, "CicloLimpezaFiltro": 3, "TempoFiltro": 5, "TempoChecagemDescarga": 10,
+               "StandbyAposMotor": 30, "LimpezaFiltroAposSuccao": 2, "EsperaCicloSuccao": 6, "ProporcaoMistura": 0,
+               "ContagemAlarmeFalta": 3, "ContagemParadaFalta": 5, "HorasMotor": 312, "TempoDeteccaoFalta": 8,
+               "AtrasoParadaMotor": 10}
+DEMO_CYCLE = 90          # s: um ciclo de abastecimento
+DEMO_FALTA_EVERY = 1200  # s: a cada 20 min, um ciclo sem material (alarme de falta)
+DEMO_FILTRO_EVERY = 3600 # s: a cada 1 h, 60 s de filtro entupido
+
+
+class DemoShiniSource:
+    """Shini que não existe: imita o ciclo de um alimentador para o modo demo.
+
+    Ciclo de 90 s: standby, sucção (15 s), aguardando descarga, limpeza do filtro e standby de novo.
+    A cada 20 min um ciclo vira falta de material, e a cada hora 60 s de filtro entupido, para os
+    alarmes e o histórico de eventos aparecerem. Depende só do relógio: igual em toda leitura.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self.clock = clock
+        self.reads = 0
+
+    async def connect(self) -> None:
+        self.reads = 0
+
+    async def close(self) -> None:
+        pass
+
+    def _action(self, now: float) -> str:
+        if now % DEMO_FILTRO_EVERY < 60:
+            return "AlarmeFiltroEntupido"
+        t = now % DEMO_CYCLE
+        falta = (now % DEMO_FALTA_EVERY) < DEMO_CYCLE
+        if 30 <= t < 45:
+            return "AlarmeFaltaMaterial" if falta else "Succao"
+        if falta and 45 <= t < 60:
+            return "AlarmeFaltaMaterial"
+        if 45 <= t < 55:
+            return "AguardandoDescarga"
+        if 55 <= t < 60:
+            return "LimpezaFiltro"
+        return "Standby"
+
+    async def read(self) -> dict[str, Any]:
+        now = self.clock()
+        self.reads += 1
+        acao = self._action(now)
+        io = {
+            "EntradaFaltaMaterial": acao == "AlarmeFaltaMaterial",
+            "EntradaFiltroEntupido": acao == "AlarmeFiltroEntupido",
+            "SaidaSuccao": acao == "Succao",
+            "SaidaValvulaSopro": acao == "LimpezaFiltro",
+            "SaidaAlarme": acao.startswith("Alarme"),
+        }
+        day = now % 86400  # contadores: base fixa + o que "aconteceu" hoje
+        cycles = 18420 + int(day // DEMO_CYCLE)
+        faltas = 37 + int(day // DEMO_FALTA_EVERY)
+        values: dict[str, Any] = {
+            "Online": True, "Estado": acao, "AcaoBruta": ACAO.index(acao),
+            "IOBruto": sum(1 << i for i, n in enumerate(IO) if io[n]),
+            "LeiturasOk": self.reads, "Erros": 0, "SegundosDesdeUltimaLeitura": 1,
+        }
+        values.update({f"Acao.{n}": n == acao for n in ACAO})
+        values.update({f"IO.{n}": v for n, v in io.items()})
+        values.update({f"Parametros.{n}": DEMO_PARAMS.get(n, 0) for n, _, _ in PARAMS})
+        values["Parametros.TotalMisturas"] = cycles
+        values["Parametros.TotalLimpezas"] = cycles // 3
+        values["Parametros.TotalAlarmesFalta"] = faltas
+        return values
+
+
 def shini_state(values: dict[str, Any], connected: bool) -> str:
     """Estado resumido para o card: offline, alarme, succao, standby, desligado ou outro."""
     if not connected or not values.get("Online"):
