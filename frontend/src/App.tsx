@@ -42,6 +42,15 @@ const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps
 ]
 
 const THEME_NEXT: Record<ThemeChoice, ThemeChoice> = { auto: 'light', light: 'dark', dark: 'auto' }
+/** Logo oficial da Chen Hsong: coloque o arquivo em frontend/public/logo-chenhsong.svg (ou .png).
+ * Enquanto o arquivo não existir, aparece o ícone de fábrica em laranja. */
+const LOGOS = ['/logo-chenhsong.svg', '/logo-chenhsong.png']
+function BrandLogo() {
+  const [i, setI] = useState(0)
+  if (i >= LOGOS.length) return <Factory size={26} className="brand-mark" aria-hidden="true" />
+  return <img className="brand-logo" src={LOGOS[i]} alt="Chen Hsong" onError={() => setI(i + 1)} />
+}
+
 const THEME_TEXT: Record<ThemeChoice, string> = { auto: 'Tema: do sistema', light: 'Tema: claro', dark: 'Tema: escuro' }
 
 function pageFromHash(): PageId {
@@ -157,8 +166,8 @@ export default function App() {
     <div className="shell">
       <nav className="rail" aria-label="Seções">
         <div className="brand">
-          <Factory size={26} aria-hidden="true" />
-          <div><strong>Monitor de Injetoras</strong><span>{brandSub}</span></div>
+          <BrandLogo />
+          <div><strong className="brand-title">Monitor de Injetoras</strong><span>{brandSub}</span></div>
         </div>
         <div className="nav">
           {pages.map((p) => (
