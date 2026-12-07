@@ -19,7 +19,7 @@ const STATE_TONE: Record<PeripheralState, 'good' | 'idle' | 'bad'> = {
   succao: 'good', outro: 'good', standby: 'idle', desligado: 'idle', desativado: 'idle', alarme: 'bad', offline: 'bad',
 }
 
-const ACAO_TEXT: Record<string, string> = {
+export const ACAO_TEXT: Record<string, string> = {
   Desligado: 'Desligado', Standby: 'Standby', Succao: 'Sucção', AguardandoDescarga: 'Aguardando descarga',
   LimpezaFiltro: 'Limpando filtro', AguardandoMotorParar: 'Aguardando motor parar',
   AlarmeFiltroEntupido: 'Alarme: filtro entupido', AlarmeFaltaMaterial: 'Alarme: falta de material',

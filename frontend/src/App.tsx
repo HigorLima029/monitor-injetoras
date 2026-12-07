@@ -1,4 +1,4 @@
-import { AlertTriangle, Boxes, Sparkles, Wrench, ClipboardList, Factory, FileDown, PauseCircle, SlidersHorizontal, Server, MonitorPlay, LayoutDashboard, ListTree, Monitor, Moon, Package, Sun, SunMoon, Thermometer } from 'lucide-react'
+import { AlertTriangle, Boxes, Sparkles, Wrench, ClipboardList, Factory, FileDown, PauseCircle, SlidersHorizontal, Server, MonitorPlay, LayoutDashboard, ListTree, Monitor, Moon, Package, Sun, SunMoon, Thermometer, Tv } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Info, MachineList } from './api'
 import { activateMachine, getJson, usePoll, useLive } from './api'
@@ -9,6 +9,7 @@ import { StopsPage } from './StopsPage'
 import { ParamsPage } from './ParamsPage'
 import { ReportsPage } from './ReportsPage'
 import { AuvoPage } from './AuvoPage'
+import { FactoryPanel } from './FactoryPanel'
 import { SenhoraChenPage } from './SenhoraChenPage'
 import { StateBadge } from './components/widgets'
 import { EstoPanel } from './hmi/EstoPanel'
@@ -18,7 +19,7 @@ import { ago } from './format'
 import { AlarmsPage, Overview, ProductionPage, Temperatures, Variables, type PageProps } from './pages'
 import { useTheme, type ThemeChoice } from './theme'
 
-type PageId = 'maquinas' | 'moldes' | 'ordens' | 'auvo' | 'geral' | 'chen' | 'painel' | 'tela' | 'temperaturas' | 'producao' | 'paradas' | 'parametros' | 'relatorios' | 'alarmes' | 'variaveis'
+type PageId = 'maquinas' | 'moldes' | 'ordens' | 'auvo' | 'geral' | 'fabrica' | 'chen' | 'painel' | 'tela' | 'temperaturas' | 'producao' | 'paradas' | 'parametros' | 'relatorios' | 'alarmes' | 'variaveis'
 
 const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps) => ReactNode }[] = [
   { id: 'maquinas', label: 'Máquinas', icon: <Server size={18} />, render: () => null /* desenhada no App, que passa os callbacks */ },
@@ -26,6 +27,7 @@ const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps
   { id: 'ordens', label: 'Ordens', icon: <ClipboardList size={18} />, render: () => null /* todas as máquinas */ },
   { id: 'auvo', label: 'Tarefas Auvo', icon: <Wrench size={18} />, render: () => null /* não depende da máquina aberta */ },
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
+  { id: 'fabrica', label: 'Painel da fábrica', icon: <Tv size={18} />, render: (p) => <FactoryPanel live={p.live} /> },
   { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={p.info.machine_id} machineId={p.info.machine_id} machineName={p.info.machine_name ?? 'máquina aberta'} /> },
   { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => p.info.profile === 'inovance'
     ? <EstoPanel status={p.live?.status ?? null} />
