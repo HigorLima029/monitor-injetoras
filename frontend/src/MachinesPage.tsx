@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { activateMachine, ApiError, deleteMachine, deletePeripheral, getJson, mountMold, saveMachine, savePeripheral, testMachine, usePoll } from './api'
 import type { Machine, MachineInput, MachineKind, MachineList, Mold, MoldMount, Peripheral } from './api'
 import { dateTime } from './format'
+import { MachineArt } from './MachineArt'
 
 const KIND_LABEL: Record<MachineKind, string> = {
   chy: 'CHY · CHL3200',
@@ -212,6 +213,7 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
                   const active = data?.active_id === m.id
                   return (
                     <li key={m.id} className={active ? 'machine-row active' : 'machine-row'}>
+                      <MachineArt m={m} onChanged={reload} />
                       <div className="machine-main">
                         <div className="machine-title">
                           <strong>{m.name}</strong>

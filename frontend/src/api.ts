@@ -37,6 +37,7 @@ export interface MachineStatus {
 
 export interface Machine {
   id: number
+  image_v?: number | null  // versão (mtime) da imagem da máquina; null = sem imagem
   client: string
   name: string
   kind: MachineKind
@@ -252,6 +253,12 @@ export const listMachines = () => getJson<MachineList>('/api/machines')
 export const saveMachine = (m: MachineInput, id?: number) =>
   id === undefined ? send<Machine>('POST', '/api/machines', m) : send<Machine>('PUT', `/api/machines/${id}`, m)
 export const deleteMachine = (id: number) => send<void>('DELETE', `/api/machines/${id}`)
+/** Envia a imagem da máquina (PNG, JPG ou WebP) direto no corpo. */
+export async function uploadMachineImage(id: number, file: File): Promise<void> {
+  const res = await fetch(`/api/machines/${id}/image`, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
+  if (!res.ok) throw new ApiError(await errorMessages(res))
+}
+export const deleteMachineImage = (id: number) => send<void>('DELETE', `/api/machines/${id}/image`)
 export const activateMachine = (id: number) => send<Machine>('POST', `/api/machines/${id}/activate`)
 export const testMachine = (id: number) =>
   send<{ online: boolean; latency_ms: number | null }>('POST', `/api/machines/${id}/test`)

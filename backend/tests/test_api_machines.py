@@ -13,7 +13,7 @@ def _settings(tmp_path):
     return SimpleNamespace(
         machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, full_poll_seconds=0.2,
         retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
-        vnc_audit_path=None, ads_local_net_id="",
+        vnc_audit_path=None, ads_local_net_id="", imagens_dir=str(tmp_path / "imagens"),
     )
 
 
@@ -274,3 +274,34 @@ def test_status_da_br_sem_ponte(api):
     client.post(f"/api/machines/{m.id}/activate")
     st = client.get("/api/vnc/status").json()
     assert "bridge" not in st and "panel" in st
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def test_imagem_da_maquina(api):
+    client, store, a, b = api
+    assert client.get(f"/api/machines/{a}/image").status_code == 404
+    assert client.get("/api/machines").json()["machines"][0]["image_v"] is None
+    r = client.put(f"/api/machines/{a}/image", content=PNG, headers={"content-type": "image/png"})
+    assert r.status_code == 200 and r.json()["image_v"]
+    got = client.get(f"/api/machines/{a}/image")
+    assert got.status_code == 200 and got.content == PNG
+    listed = {m["id"]: m for m in client.get("/api/machines").json()["machines"]}
+    assert listed[a]["image_v"] and listed[b]["image_v"] is None
+    # troca de formato: a antiga some
+    jpg = b"\xff\xd8\xff" + b"\x00" * 64
+    client.put(f"/api/machines/{a}/image", content=jpg, headers={"content-type": "image/jpeg"})
+    assert client.get(f"/api/machines/{a}/image").content == jpg
+    assert client.delete(f"/api/machines/{a}/image").status_code == 204
+    assert client.get(f"/api/machines/{a}/image").status_code == 404
+
+
+def test_imagem_invalida_e_maquina_apagada(api):
+    client, store, a, b = api
+    assert client.put(f"/api/machines/{b}/image", content=b"<svg/>", headers={"content-type": "image/svg+xml"}).status_code == 422
+    assert client.put(f"/api/machines/{b}/image", content=b"nao e png", headers={"content-type": "image/png"}).status_code == 422
+    assert client.put("/api/machines/999/image", content=PNG, headers={"content-type": "image/png"}).status_code == 404
+    client.put(f"/api/machines/{b}/image", content=PNG, headers={"content-type": "image/png"})
+    assert client.delete(f"/api/machines/{b}").status_code == 204
+    assert client.get(f"/api/machines/{b}/image").status_code == 404
