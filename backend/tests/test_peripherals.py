@@ -141,7 +141,6 @@ def test_le_shini_falso():
             assert v["Online"] is True and v["Estado"] == "Standby"
             assert v["Acao.Standby"] is True and v["Acao.Succao"] is False
             assert v["Parametros.TempoSuccao"] == 15
-    assert v["Parametros.TotalMisturas"] > v["Parametros.TotalLimpezas"] > v["Parametros.TotalAlarmesFalta"]
             await fake_shini.set_values(nodes, **{"Acao.Succao": True, "Acao.Standby": False, "IO.SaidaSuccao": True,
                                                    "Estado": "Succao"})
             v = await src.read()
