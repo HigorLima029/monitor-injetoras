@@ -42,13 +42,10 @@ const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps
 ]
 
 const THEME_NEXT: Record<ThemeChoice, ThemeChoice> = { auto: 'light', light: 'dark', dark: 'auto' }
-/** Logo oficial da Chen Hsong: coloque o arquivo em frontend/public/logo-chenhsong.svg (ou .png).
- * Enquanto o arquivo não existir, aparece o ícone de fábrica em laranja. */
-const LOGOS = ['/logo-chenhsong.svg', '/logo-chenhsong.png']
-function BrandLogo() {
-  const [i, setI] = useState(0)
-  if (i >= LOGOS.length) return <Factory size={26} className="brand-mark" aria-hidden="true" />
-  return <img className="brand-logo" src={LOGOS[i]} alt="Chen Hsong" onError={() => setI(i + 1)} />
+/** Logo da Chen Hsong (versão para fundo escuro) em frontend/public/logo-chenhsong.png.
+ * Se o arquivo faltar, aparece o ícone de fábrica em laranja. */
+function BrandLogo({ onFail }: { onFail: () => void }) {
+  return <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={onFail} />
 }
 
 const THEME_TEXT: Record<ThemeChoice, string> = { auto: 'Tema: do sistema', light: 'Tema: claro', dark: 'Tema: escuro' }
@@ -156,6 +153,7 @@ export default function App() {
       reloadMachines()
     }
   }
+  const [logoOk, setLogoOk] = useState(true)
   const brandSub = info?.profile === 'em63' ? 'OPC-UA · painel B&R'
     : info?.profile === 'ads' ? 'ADS · painel Beckhoff'
     : info?.profile === 'inovance' ? 'OPC-UA · painel Inovance' : 'OPC-UA · gateway Mega'
@@ -165,9 +163,9 @@ export default function App() {
   return (
     <div className="shell">
       <nav className="rail" aria-label="Seções">
-        <div className="brand">
-          <BrandLogo />
-          <div><strong className="brand-title">Monitor de Injetoras</strong><span>{brandSub}</span></div>
+        <div className={`brand${logoOk ? ' com-logo' : ''}`}>
+          {logoOk ? <BrandLogo onFail={() => setLogoOk(false)} /> : <Factory size={26} className="brand-mark" aria-hidden="true" />}
+          <div><strong>Monitor de Injetoras</strong><span>{brandSub}</span></div>
         </div>
         <div className="nav">
           {pages.map((p) => (
