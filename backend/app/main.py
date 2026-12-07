@@ -149,12 +149,75 @@ def _get_or_404(id: int) -> Machine:
     return m
 
 
+# ---- imagem de cada máquina ---------------------------------------------------
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+IMAGE_MAGIC = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff", "webp": b"RIFF"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def _images_dir() -> Path:
+    return Path(getattr(_mgr(app).settings, "imagens_dir", "") or "data/imagens")
+
+
+def _image_file(id: int) -> Path | None:
+    folder = _images_dir()
+    for ext in IMAGE_MAGIC:
+        f = folder / f"maquina-{id}.{ext}"
+        if f.is_file():
+            return f
+    return None
+
+
+def _image_version(id: int) -> int | None:
+    f = _image_file(id)
+    return int(f.stat().st_mtime) if f else None
+
+
+def _remove_image(id: int) -> None:
+    folder = _images_dir()
+    for ext in IMAGE_MAGIC:
+        (folder / f"maquina-{id}.{ext}").unlink(missing_ok=True)
+
+
+@app.get("/api/machines/{id}/image")
+def machine_image(id: int):
+    f = _image_file(id)
+    if f is None:
+        raise HTTPException(404, "Máquina sem imagem")
+    return FileResponse(f, headers={"Cache-Control": "max-age=86400"})
+
+
+@app.put("/api/machines/{id}/image")
+async def set_machine_image(id: int, request: Request):
+    """Corpo = a imagem (PNG, JPG ou WebP, até 5 MB)."""
+    _get_or_404(id)
+    data = await request.body()
+    ext = IMAGE_TYPES.get(request.headers.get("content-type", "").split(";")[0].strip().lower())
+    if ext is None or not data.startswith(IMAGE_MAGIC[ext]) or (ext == "webp" and data[8:12] != b"WEBP"):
+        raise HTTPException(422, "Envie uma imagem PNG, JPG ou WebP.")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Imagem grande demais (máximo 5 MB).")
+    folder = _images_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    _remove_image(id)
+    (folder / f"maquina-{id}.{ext}").write_bytes(data)
+    return {"image_v": _image_version(id)}
+
+
+@app.delete("/api/machines/{id}/image", status_code=204)
+def delete_machine_image(id: int):
+    _get_or_404(id)
+    _remove_image(id)
+    return Response(status_code=204)
+
+
 @app.get("/api/machines")
 def list_machines():
     mgr = _mgr(app)
     return {
         "active_id": mgr.store.active_id(),
         "machines": [{**m.public(), "status": mgr.status_of(m.id), "mold": mgr.store.mounted_mold(m.id),
+                      "image_v": _image_version(m.id),
                       "peripherals": [p.public() for p in mgr.store.list_peripherals(m.id)]}
                      for m in mgr.store.list()],
     }
@@ -194,6 +257,7 @@ def delete_machine(id: int):
     if (mgr.machine is not None and mgr.machine.id == id) or mgr.store.active_id() == id:
         raise HTTPException(409, "Não dá para apagar a máquina aberta. Abra outra antes.")
     mgr.store.delete(id)
+    _remove_image(id)
     return Response(status_code=204)
 
 

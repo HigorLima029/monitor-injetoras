@@ -68,6 +68,8 @@ class Settings:
     # Cadastro de maquinas (SQLite) e historico/cache de tags por maquina
     config_db_path: str = _path(os.getenv("CONFIG_DB_PATH", "data/monitor_config.db"))
     machines_dir: str = _path(os.getenv("MACHINES_DIR", "data/machines"))
+    # Imagem de cada máquina (render oficial ou foto), enviada pela tela Máquinas. Fora do git.
+    imagens_dir: str = _path(os.getenv("IMAGENS_DIR", "data/imagens"))
     # AMS Net ID local do servidor (rota ADS); vazio = nao configurado
     ads_local_net_id: str = os.getenv("ADS_LOCAL_NET_ID", "")
     frontend_dist: str = _path(os.getenv("FRONTEND_DIST", "frontend/dist"))

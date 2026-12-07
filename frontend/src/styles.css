@@ -423,13 +423,30 @@ textarea { resize: vertical; }
 .btn.danger { background: var(--critical); border-color: var(--critical); color: #fff; }
 .btn.primary:disabled { opacity: .5; }
 
-.machine-list { list-style: none; margin: 0; padding: 0; display: grid; }
-.machine-row { display: flex; gap: 12px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--grid); }
-.machine-row:first-child { border-top: 0; padding-top: 2px; }
+/* Máquinas em cartões com o desenho/foto de cada uma (como no painel do iChen) */
+.machine-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
+.machine-row { display: flex; flex-direction: column; gap: 10px; padding: 0 0 14px; border: 1px solid var(--rule); border-radius: var(--radius-lg); background: var(--panel-2); overflow: hidden; }
+.machine-row.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.machine-row > .machine-main, .machine-row > .machine-actions { padding: 0 14px; }
 .machine-row.active .machine-title strong { color: var(--ink); }
 .machine-main { min-width: 0; display: grid; gap: 3px; }
 .machine-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; }
 .machine-sub { display: flex; gap: 4px 14px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); align-items: center; }
+.machine-art { position: relative; height: 150px; display: grid; place-items: center; padding: 10px 14px;
+  background: radial-gradient(ellipse at 50% 85%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%), var(--panel);
+  border-bottom: 1px solid var(--rule); }
+.machine-art img { max-width: 100%; max-height: 130px; object-fit: contain; }
+.machine-art-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: .85; }
+.machine-art-tools .btn { background: var(--panel); }
+.machine-art-err { position: absolute; left: 8px; bottom: 6px; right: 8px; margin: 0; font-size: 12px; color: var(--critical-ink); }
+.machine-generic { width: 100%; max-width: 280px; height: auto; }
+.machine-generic .g-base { fill: var(--ink-3); }
+.machine-generic .g-body { fill: color-mix(in srgb, var(--ink) 80%, var(--panel)); }
+.machine-generic .g-accent { fill: var(--accent); }
+.machine-generic .g-guard { fill: color-mix(in srgb, var(--accent) 22%, transparent); stroke: var(--accent); stroke-width: 1.5; }
+.machine-generic .g-barrel { fill: var(--ink-2); }
+.machine-generic .g-bar { stroke: var(--ink-2); stroke-width: 3; }
+.machine-generic .g-panel { fill: var(--panel-2); stroke: var(--ink-2); stroke-width: 1.5; }
 .machine-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .confirm { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .chip { font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; background: color-mix(in srgb, var(--good) 16%, var(--panel)); color: var(--good-ink); border: 1px solid color-mix(in srgb, var(--good) 45%, var(--panel)); }
