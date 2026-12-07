@@ -141,6 +141,7 @@ def test_le_shini_falso():
             assert v["Online"] is True and v["Estado"] == "Standby"
             assert v["Acao.Standby"] is True and v["Acao.Succao"] is False
             assert v["Parametros.TempoSuccao"] == 15
+    assert v["Parametros.TotalMisturas"] > v["Parametros.TotalLimpezas"] > v["Parametros.TotalAlarmesFalta"]
             await fake_shini.set_values(nodes, **{"Acao.Succao": True, "Acao.Standby": False, "IO.SaidaSuccao": True,
                                                    "Estado": "Succao"})
             v = await src.read()
@@ -233,3 +234,59 @@ def test_api_de_perifericos(api):
     assert client.delete(f"/api/peripherals/{p['id']}").status_code == 204
     assert client.delete(f"/api/peripherals/{p['id']}").status_code == 404
     assert client.get("/api/peripherals/live").json()["peripherals"] == []
+
+
+def test_shini_simulado_ciclo_e_alarmes():
+    import asyncio
+    from app.peripherals import DEMO_CYCLE, DEMO_FALTA_EVERY, DemoShiniSource, shini_events, shini_state
+
+    def at(t):
+        src = DemoShiniSource(clock=lambda: t)
+        return asyncio.run(src.read())
+
+    base = 3600 * 5 + DEMO_CYCLE * 3  # início de um ciclo, fora das janelas de falta e de filtro
+    v = at(base + 10)
+    assert shini_state(v, True) == "standby" and v["Acao.Standby"] and v["Online"]
+    v = at(base + 35)
+    assert shini_state(v, True) == "succao" and v["IO.SaidaSuccao"] and v["Estado"] == "Succao"
+    assert v["Parametros.TempoSuccao"] == 15
+    assert v["Parametros.TotalMisturas"] > v["Parametros.TotalLimpezas"] > v["Parametros.TotalAlarmesFalta"]
+    v = at(base + 57)
+    assert v["Acao.LimpezaFiltro"] and v["IO.SaidaValvulaSopro"]
+    v = at(3600 * 5 + DEMO_FALTA_EVERY + 5)  # 1º ciclo da janela de 20 min, na hora da sucção
+    assert shini_state(v, True) == "alarme" and shini_events(v, True) == {"falta_material"}
+    assert v["IO.EntradaFaltaMaterial"] and v["IO.SaidaAlarme"]
+    v = at(3600 * 7 + 10)
+    assert shini_events(v, True) == {"filtro_entupido"}
+    assert sum(1 for k, x in v.items() if k.startswith("Acao.") and x) == 1  # sempre uma ação só
+
+
+def test_maquina_demo_usa_shini_simulado(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from app.machines import Machine, MachineStore
+    from app.manager import MachineManager
+    from app.peripherals import SHINI, DemoShiniSource, Peripheral
+
+    async def run():
+        store = MachineStore(str(tmp_path / "m.db"))
+        m = store.add(Machine(None, "Demo", "demo", "127.0.0.1"))
+        store.add_peripheral(Peripheral(None, m.id, SHINI, "Shini", "10.86.20.253", 4841))
+        settings = SimpleNamespace(machines_dir=str(tmp_path / "machines"), poll_seconds=0.05,
+                                   full_poll_seconds=0.2, retention_days=7, vnc_tcp_port=0,
+                                   vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300, vnc_audit_path=None,
+                                   ads_local_net_id="")
+        mgr = MachineManager(store, settings)
+        await mgr.activate(m.id)
+        try:
+            for _ in range(60):
+                live = mgr.peripherals_live()
+                if live and live[0].get("connected"):
+                    break
+                await asyncio.sleep(0.05)
+            (w,) = mgr.peripherals.values()
+            assert isinstance(w.source, DemoShiniSource)
+            assert mgr.peripherals_live()[0]["connected"] is True
+        finally:
+            await mgr.stop()
+    asyncio.run(run())
