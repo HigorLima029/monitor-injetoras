@@ -593,3 +593,6 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
 .spin { animation: chen-spin 1s linear infinite; }
 @keyframes chen-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+.chen-dia { display: flex; align-items: center; gap: 10px; margin: 6px 0; color: var(--ink-3); font-size: 12px; }
+.chen-dia::before, .chen-dia::after { content: ""; flex: 1; border-top: 1px solid color-mix(in srgb, var(--ink-3) 25%, transparent); }

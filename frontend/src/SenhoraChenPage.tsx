@@ -1,10 +1,36 @@
 import { Loader2, Mic, Send, Sparkles, Square, Trash2, Volume2, VolumeX } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, askAssistant, transcribeAudio, usePoll } from './api'
 import { micSupported, useRecorder, useSpeaker } from './useVoice'
 
-interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; error?: boolean; voice?: boolean; provider?: string }
+interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
+
+// Histórico da conversa, por máquina, guardado no navegador (sobrevive a trocar de tela e recarregar).
+// Quando houver login, passa para o servidor, por usuário.
+const HIST_MAX = 80
+const histKey = (machineId: number | null | undefined) => `chen.historico.${machineId ?? 'sem-maquina'}`
+function lerHistorico(key: string): Msg[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || '[]')
+    return Array.isArray(v) ? v.filter((m) => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant')) : []
+  } catch { return [] }
+}
+function salvarHistorico(key: string, msgs: Msg[]) {
+  try {
+    if (msgs.length) localStorage.setItem(key, JSON.stringify(msgs.slice(-HIST_MAX)))
+    else localStorage.removeItem(key)
+  } catch { /* navegador sem armazenamento: a conversa vale só enquanto a tela estiver aberta */ }
+}
+function rotuloDia(ts: number) {
+  const d = new Date(ts)
+  const hoje = new Date()
+  const ontem = new Date(); ontem.setDate(hoje.getDate() - 1)
+  if (d.toDateString() === hoje.toDateString()) return 'Hoje'
+  if (d.toDateString() === ontem.toDateString()) return 'Ontem'
+  return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' })
+}
+const hora = (ts?: number) => (ts ? new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '')
 interface Status { configured: boolean; provider: string; model: string; providers?: string[]; voice?: boolean; tools: string[]; knowledge?: string[] }
 
 const VOZ_KEY = 'chen.voz'
@@ -28,9 +54,10 @@ const SUGESTOES = [
 ]
 
 /** Senhora Chen (teste): perguntas sobre a máquina aberta. Só leitura. */
-export function SenhoraChenPage({ machineName }: { machineName: string }) {
+export function SenhoraChenPage({ machineName, machineId }: { machineName: string; machineId?: number | null }) {
   const status = usePoll<Status>('/api/assistant/status', 60000).data
-  const [msgs, setMsgs] = useState<Msg[]>([])
+  const key = histKey(machineId)
+  const [msgs, setMsgsState] = useState<Msg[]>(() => lerHistorico(key))
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
@@ -41,8 +68,17 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }) }, [msgs, busy])
 
+  // Toda mudança vai também para o navegador. Se a pessoa sair da tela antes da resposta chegar,
+  // a resposta é salva mesmo assim e aparece quando ela voltar.
   const msgsRef = useRef(msgs)
-  msgsRef.current = msgs
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const setMsgs = useCallback((next: Msg[] | ((cur: Msg[]) => Msg[])) => {
+    const value = typeof next === 'function' ? next(msgsRef.current) : next
+    msgsRef.current = value
+    salvarHistorico(key, value)
+    if (mounted.current) setMsgsState(value)
+  }, [key])
 
   const ask = async (q: string, voice = false) => {
     const question = q.trim()
@@ -51,18 +87,18 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
     setNotice('')
     const cur0 = msgsRef.current
     const history = [...cur0.filter((m) => !m.error), { role: 'user' as const, content: question }]
-    setMsgs([...cur0, { role: 'user', content: question, voice }])
+    setMsgs([...cur0, { role: 'user', content: question, voice, at: Date.now() }])
     setText('')
     setBusy(true)
     try {
       const r = await askAssistant(history.map(({ role, content }) => ({ role, content })))
-      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, provider: r.provider }])
-      if (voice && vozLigada) speaker.speak(r.reply)
+      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, provider: r.provider, at: Date.now() }])
+      if (voice && vozLigada && mounted.current) speaker.speak(r.reply)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Não consegui falar com a Senhora Chen agora.'
-      setMsgs((cur) => [...cur, { role: 'assistant', content: msg, error: true }])
+      setMsgs((cur) => [...cur, { role: 'assistant', content: msg, error: true, at: Date.now() }])
     } finally {
-      setBusy(false)
+      if (mounted.current) setBusy(false)
     }
   }
   const askRef = useRef(ask)
@@ -140,10 +176,15 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
             </div>
           </div>
         )}
-        {msgs.map((m, i) => (
-          <div key={i} className={`chen-msg ${m.role}${m.error ? ' error' : ''}`}>
+        {msgs.map((m, i) => {
+          const prev = msgs[i - 1]
+          const novoDia = !!m.at && (!prev?.at || new Date(prev.at).toDateString() !== new Date(m.at).toDateString())
+          return (
+          <Fragment key={i}>
+          {novoDia && <div className="chen-dia" role="separator"><span>{rotuloDia(m.at!)}</span></div>}
+          <div className={`chen-msg ${m.role}${m.error ? ' error' : ''}`} title={hora(m.at)}>
             <div className="chen-bubble">{m.content}</div>
-            {m.role === 'user' && m.voice && <span className="muted small">falado</span>}
+            {m.role === 'user' && (m.voice || m.at) && <span className="muted small">{[m.voice && 'falado', hora(m.at)].filter(Boolean).join(' · ')}</span>}
             {m.role === 'assistant' && !m.error && (
               <span className="chen-meta muted small">
                 {m.tools && m.tools.length > 0 && <>Consultou: {[...new Set(m.tools)].map((t) => TOOL_TEXT[t] ?? t).join(', ')}</>}
@@ -156,7 +197,9 @@ export function SenhoraChenPage({ machineName }: { machineName: string }) {
               </span>
             )}
           </div>
-        ))}
+          </Fragment>
+          )
+        })}
         {recorder.recording && <div className="chen-msg user"><div className="chen-bubble chen-rec"><span className="chen-dot" aria-hidden="true" />Ouvindo… clique no quadrado para enviar</div></div>}
         {transcribing && <div className="chen-msg user"><div className="chen-bubble muted">Entendendo o áudio…</div></div>}
         {busy && <div className="chen-msg assistant"><div className="chen-bubble muted">Consultando os dados…</div></div>}

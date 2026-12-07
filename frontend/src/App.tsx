@@ -26,7 +26,7 @@ const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps
   { id: 'ordens', label: 'Ordens', icon: <ClipboardList size={18} />, render: () => null /* todas as máquinas */ },
   { id: 'auvo', label: 'Tarefas Auvo', icon: <Wrench size={18} />, render: () => null /* não depende da máquina aberta */ },
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
-  { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={p.info.machine_id} machineName={p.info.machine_name ?? 'máquina aberta'} /> },
+  { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={p.info.machine_id} machineId={p.info.machine_id} machineName={p.info.machine_name ?? 'máquina aberta'} /> },
   { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => p.info.profile === 'inovance'
     ? <EstoPanel status={p.live?.status ?? null} />
     : <HmiPanel status={p.live?.status ?? null} /> },
