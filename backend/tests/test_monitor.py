@@ -155,6 +155,44 @@ def test_le_painel_br_euromap63():
 
 
 
+def test_le_painel_br_layout_immdata():
+    """SPEED208: os campos Euromap 63 ficam em Global PV > IMMdata (sem ::EM63Mapp)."""
+    from app.em63 import Em63Source
+    from tests import fake_br
+
+    async def run():
+        server, nodes = await fake_br.start_immdata(4853)
+        try:
+            src = Em63Source("opc.tcp://127.0.0.1:4853")
+            await src.connect()
+            tags = await src.list_tags()
+            assert "ProductionCount" in tags and "EM63.IMMdata.ActCntCyc" in tags
+            assert not any(t.startswith("EM63.pEm63") for t in tags)  # sem nomes duplicados na tela
+            vals = await src.read(["ProductionCount", "CycleMonitor", "TempZ1", "TempZ1Now", "TempZ4Now",
+                                   "TempZ5", "WarnMachineError", "MachineStatusText", "EM63.IMMdata.SetDescMach"])
+            assert vals["ProductionCount"] == 6046 and vals["CycleMonitor"] == 18.5
+            assert vals["TempZ1"] == 200.0 and vals["TempZ1Now"] == 27.0 and vals["TempZ4Now"] == 30.2
+            assert vals["TempZ5"] is None  # zona desligada
+            assert vals["WarnMachineError"] == 0.0 and vals["MachineStatusText"] == "13000"
+            assert vals["EM63.IMMdata.SetDescMach"] == "SPEED208"
+
+            col = Collector(src, Storage(":memory:"), poll_seconds=0.1, full_poll_seconds=999)
+            col.tags = tags
+            await col.poll_once()
+            await nodes["ActCntCyc"].write_value(6047)  # só o servidor de teste muda
+            await col.poll_once()
+            assert col.machine_state() == "produzindo"
+            # reconectar refaz o browse e continua lendo
+            await src.close()
+            await src.connect()
+            assert (await src.read(["ProductionCount"]))["ProductionCount"] == 6047
+            await src.close()
+        finally:
+            await server.stop()
+
+    asyncio.run(run())
+
+
 def test_le_painel_inovance():
     from app.inovance import InovanceSource
     from tests import fake_inovance

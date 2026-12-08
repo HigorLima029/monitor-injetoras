@@ -1,7 +1,9 @@
 """Fonte OPC-UA para paineis B&R da Chen Hsong com o mapeamento Euromap 63 (ex.: JM228).
 
 O painel publica as variaveis em ns=<urn:B&R/pv/>;s=::EM63Mapp:pEm63a.<Campo> (maquina)
-e ::EM63Mapp:pEm63m.<Campo> (producao). Aqui elas sao traduzidas para os mesmos nomes
+e ::EM63Mapp:pEm63m.<Campo> (producao). Paineis mais novos (ex.: SPEED208, software V4.05)
+publicam os mesmos campos numa estrutura so: PLC > Modules > :: > Global PV > IMMdata.<Campo>.
+As duas formas sao aceitas. Aqui elas sao traduzidas para os mesmos nomes
 internos usados com o gateway da CHY (ProductionCount, TempZ1Now, ...), para que os
 dashboards funcionem sem mudanca.
 
@@ -132,6 +134,8 @@ class Em63Source:
         self._ns = fallback_namespace
         self._fields: list[str] = []  # todos os campos pEm63a.* / pEm63m.* encontrados
         self._nodes: dict[str, object] = {}
+        self._layout = ""                # "em63mapp" ou "immdata"
+        self._raw: list[str] = []        # campos brutos para a tela Variaveis
 
     async def connect(self) -> None:
         client = Client(self.url, timeout=30, watchdog_intervall=30)
@@ -142,6 +146,8 @@ class Em63Source:
         except Exception:
             self._ns = self.fallback_ns
         self._nodes = {}
+        if self._layout == "immdata":  # os nos vem do browse: refaz depois de reconectar
+            await self._browse_immdata()
 
     async def close(self) -> None:
         client, self._client = self._client, None
@@ -161,20 +167,59 @@ class Em63Source:
                 ident = child.nodeid.Identifier
                 if isinstance(ident, str) and ident.startswith(PREFIX):
                     found.append(ident[len(PREFIX):])
-        return sorted(set(found))
+        if found:
+            self._layout = "em63mapp"
+            self._raw = sorted(set(found))
+            return self._raw
+        return await self._browse_immdata()
+
+    @staticmethod
+    async def _child(node, name: str):
+        """Filho pelo nome (sem depender do indice do namespace, que muda de painel para painel)."""
+        for ch in await node.get_children():
+            if (await ch.read_browse_name()).Name == name:
+                return ch
+        return None
+
+    async def _browse_immdata(self) -> list[str]:
+        """Layout dos paineis mais novos: PLC > Modules > :: > Global PV > IMMdata.<Campo>."""
+        assert self._client is not None
+        node = self._client.nodes.objects
+        try:
+            for name in ("PLC", "Modules", "::", "Global PV", "IMMdata"):
+                node = await self._child(node, name)
+                if node is None:
+                    return []
+            children = await node.get_children()
+        except Exception:
+            return []
+        raw: list[str] = []
+        for ch in children:
+            name = (await ch.read_browse_name()).Name
+            raw.append(f"IMMdata.{name}")
+            # mesmo campo nos dois nomes que o resto do codigo usa (pEm63a/pEm63m)
+            for alias in (f"pEm63a.{name}", f"pEm63m.{name}", f"IMMdata.{name}"):
+                self._nodes[alias] = ch
+        if not raw:
+            return []
+        self._layout = "immdata"
+        self._raw = sorted(raw)
+        names = [r[len("IMMdata."):] for r in self._raw]
+        return sorted({f"pEm63a.{n}" for n in names} | {f"pEm63m.{n}" for n in names} | set(self._raw))
 
     async def list_tags(self) -> list[str]:
         if not self._fields:
             self._fields = await self._browse_fields()
             if not self._fields:
-                raise RuntimeError("Nao achei ::EM63Mapp no servidor OPC-UA (nao e um painel B&R Euromap 63?)")
+                raise RuntimeError("Nao achei os dados Euromap 63 no servidor OPC-UA (nem ::EM63Mapp nem "
+                                   "Global PV/IMMdata). Nao e um painel B&R Euromap 63?")
         # tags internas + os campos brutos (para a tela Variaveis)
-        return INTERNAL_TAGS + [f"EM63.{f}" for f in self._fields]
+        return INTERNAL_TAGS + [f"EM63.{f}" for f in self._raw]
 
     def _node(self, field: str):
         node = self._nodes.get(field)
         if node is None:
-            assert self._client is not None
+            assert self._client is not None and self._layout != "immdata", f"campo desconhecido: {field}"
             node = self._client.get_node(ua.NodeId(f"{PREFIX}{field}", self._ns))
             self._nodes[field] = node
         return node
