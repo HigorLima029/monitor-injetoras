@@ -108,12 +108,26 @@ class OpcUaSource:
 
     async def read(self, tags: list[str]) -> dict[str, object]:
         assert self._client is not None
+        wanted = list(tags)
+        # Alguns gateways (CHY JM168-MK6.6) deixam CycleMonitor em 0 e mandam o ciclo só em
+        # ProductionCycle: lê os dois e usa o que tiver valor.
+        if "CycleMonitor" in wanted and "ProductionCycle" not in wanted and "ProductionCycle" in (self._tags or []):
+            wanted.append("ProductionCycle")
         out: dict[str, object] = {}
-        for i in range(0, len(tags), self.CHUNK):
-            chunk = tags[i : i + self.CHUNK]
+        for i in range(0, len(wanted), self.CHUNK):
+            chunk = wanted[i : i + self.CHUNK]
             values = await self._client.read_values([self._node(t) for t in chunk])
             out.update(zip(chunk, values))
-        return out
+        if "CycleMonitor" in out and not _positive(out["CycleMonitor"]) and _positive(out.get("ProductionCycle")):
+            out["CycleMonitor"] = out["ProductionCycle"]
+        return {t: out.get(t) for t in tags}
+
+
+def _positive(v) -> bool:
+    try:
+        return v is not None and not isinstance(v, bool) and float(v) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 class SimulatedSource:
