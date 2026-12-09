@@ -364,3 +364,38 @@ def test_alarmes_do_painel_br_immdata():
             await server.stop()
 
     asyncio.run(run())
+
+
+def test_chy_ciclo_em_production_cycle(tmp_path):
+    """Gateway da CHY JM168-MK6.6: CycleMonitor fica 0 e o ciclo vem em ProductionCycle."""
+    from tests import fake_gateway
+
+    async def run():
+        server, nodes = await fake_gateway.start(4857)
+        try:
+            src = OpcUaSource("opc.tcp://127.0.0.1:4857", 1, cache_file=str(tmp_path / "c.json"))
+            await src.connect()
+            await src.list_tags()
+            await nodes["CycleMonitor"].write_value(0.0)
+            await nodes["ProductionCycle"].write_value(4.8)
+            vals = await src.read(["CycleMonitor", "TempZ1Now"])
+            assert vals["CycleMonitor"] == 4.8 and set(vals) == {"CycleMonitor", "TempZ1Now"}
+            await nodes["CycleMonitor"].write_value(30.5)  # quando o gateway manda, vale o dele
+            assert (await src.read(["CycleMonitor"]))["CycleMonitor"] == 30.5
+            await src.close()
+        finally:
+            await server.stop()
+
+    asyncio.run(run())
+
+
+def test_fases_do_painel_br_immdata_com_nomes_padrao():
+    """SPEED208 (IMMdata): fases em ActTimCool/ActTimMldCls/... (sem o "my"), em segundos."""
+    from app.em63 import translate
+    out = translate({"pEm63a.ActTimCyc": 3.46, "pEm63a.ActTimCool": 0.24, "pEm63a.ActTimMldCls": 1.38,
+                     "pEm63a.ActTimMldOpn": 0.44, "pEm63a.ActTimEject": 0.0, "pEm63a.ActTimFill": 0.0})
+    assert (out["ColdLastTime"], out["ClampLastTime"], out["OpenLastTime"], out["EjectLastTime"]) == (0.24, 1.38, 0.44, 0.0)
+    assert out["CycleMonitor"] == 3.46
+    # painel antigo: o campo "my*" tem prioridade e continua convertido de ms
+    old = translate({"pEm63a.ActTimCyc": 20.0, "pEm63a.myActTimMldCls": 1220, "pEm63a.ActTimMldCls": 9.9})
+    assert old["ClampLastTime"] == 1.22

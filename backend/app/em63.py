@@ -51,6 +51,14 @@ ZONE_ARRAYS = {
 # Tempos de fase "my*" (fechamento, abertura, resfriamento, extracao): em alguns paineis vem em
 # milissegundos (JM208MK6, software V1.58: fechamento 1220 = 1,22 s), em outros pode vir em segundos.
 PHASE_FIELDS = ["pEm63a.myActTimCool", "pEm63a.myActTimMldCls", "pEm63a.myActTimMldOpn", "pEm63a.myActTimEject"]
+# Painéis novos (IMMdata, ex.: SPEED208 V4.05) usam os nomes padrão do Euromap 63, sem o "my":
+# valem quando o campo "my*" não existe no painel. Na SPEED208 vêm em segundos (fechamento 1,38).
+PHASE_ALT = {
+    "pEm63a.ActTimCool": "ColdLastTime",
+    "pEm63a.ActTimMldCls": "ClampLastTime",
+    "pEm63a.ActTimMldOpn": "OpenLastTime",
+    "pEm63a.ActTimEject": "EjectLastTime",
+}
 STATUS_FIELDS = ["pEm63m.ActStsMach", "pEm63m.ActStsCyc", "pEm63m.SetCntCyc", "pEm63m.ActDescJob",
                  "pEm63m.AlarmCodeList", "pEm63m.ActAlarmText"]  # alarmes: só nos painéis com IMMdata
 # Alarmes ativos do painel B&R (IMMdata.AlarmCodeList): uma tag por código, WarnBr<código>.
@@ -104,14 +112,15 @@ def _phases_to_seconds(raw: dict[str, object], out: dict[str, object]) -> None:
     Compara com o tempo total do ciclo (sempre em segundos no Euromap 63): se a soma das fases
     passa de 5x o ciclo, so pode estar em ms. Sem ciclo conhecido, uma fase acima de 300 "s" tambem.
     """
-    phases = {f: SIMPLE[f] for f in PHASE_FIELDS if f in raw and out.get(SIMPLE[f]) is not None}
+    names = {**{f: SIMPLE[f] for f in PHASE_FIELDS}, **PHASE_ALT}
+    phases = {tag for f, tag in names.items() if f in raw and out.get(tag) is not None}
     if not phases:
         return
-    values = [out[t] for t in phases.values()]
+    values = [out[t] for t in phases]
     cycle = out.get("CycleMonitor") or 0
     in_ms = sum(values) > 5 * cycle if cycle > 0 else max(values) > 300
     if in_ms:
-        for tag in phases.values():
+        for tag in phases:
             out[tag] = round(out[tag] / 1000.0, 3)
 
 
@@ -120,6 +129,9 @@ def translate(raw: dict[str, object]) -> dict[str, object]:
     out: dict[str, object] = {}
     for field, tag in SIMPLE.items():
         if field in raw:
+            out[tag] = _num(raw[field])
+    for field, tag in PHASE_ALT.items():
+        if field in raw and out.get(tag) is None:
             out[tag] = _num(raw[field])
     _phases_to_seconds(raw, out)
     count, bad = out.get("ProductionCount"), out.get("BadProduction")
@@ -281,7 +293,7 @@ class Em63Source:
 
     async def read(self, tags: list[str]) -> dict[str, object]:
         raw_wanted = [t[5:] for t in tags if t.startswith("EM63.")]
-        needed = set(SIMPLE) | set(ZONE_ARRAYS) | set(STATUS_FIELDS)
+        needed = set(SIMPLE) | set(PHASE_ALT) | set(ZONE_ARRAYS) | set(STATUS_FIELDS)
         known = set(self._fields) if self._fields else needed
         fields = sorted((needed & known) | set(raw_wanted))
         raw = await self._read_fields(fields)
