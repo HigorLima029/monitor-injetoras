@@ -525,11 +525,11 @@ function StatusBar({ status, alarmText, code }: { status: Status | null; alarmTe
   )
 }
 
-export function HmiPanel({ status }: { status: Status | null }) {
+export function HmiPanel({ status, api }: { status: Status | null; api: (path: string) => string }) {
   const [screenId, setScreenId] = useState('home')
   const screen = SCREENS.find((s) => s.id === screenId) ?? SCREENS[0]
   const [values, setValues] = useState<Values>({})
-  const alarms = usePoll<Alarms>('/api/alarms?hours=1', 10000).data
+  const alarms = usePoll<Alarms>(api('/alarms?hours=1'), 10000).data
   const alarmText = alarms?.active[0]?.label ?? null
   const tagParam = useMemo(() => screen.tags.join(','), [screen])
 
@@ -538,7 +538,7 @@ export function HmiPanel({ status }: { status: Status | null }) {
     let alive = true
     const load = async () => {
       try {
-        const r = await getJson<{ values: Values }>(`/api/values?tags=${encodeURIComponent(tagParam)}`)
+        const r = await getJson<{ values: Values }>(api(`/values?tags=${encodeURIComponent(tagParam)}`))
         if (alive) setValues((prev) => ({ ...prev, ...r.values }))
       } catch {
         /* o cabeçalho do monitor já avisa quando o backend cai */
@@ -547,7 +547,7 @@ export function HmiPanel({ status }: { status: Status | null }) {
     load()
     const id = window.setInterval(load, 3000)
     return () => { alive = false; window.clearInterval(id) }
-  }, [tagParam])
+  }, [tagParam, api])
 
   return (
     <div className="hmi-wrap">

@@ -32,34 +32,50 @@ export interface MachineStatus {
   online: boolean | null
   latency_ms: number | null
   checked: number | null
-  state?: string
+  state?: MachineState | null
+  active_alarms?: number
 }
 
+/**
+ * Máquina como o usuário pode vê-la. O cliente (ou "ver como o cliente") recebe só id, nome,
+ * tipo, cliente, status e se há tela: os dados de conexão vêm só para conta mãe e técnico.
+ */
 export interface Machine {
   id: number
-  client: string
+  client_id: number | null
+  client_name: string
   name: string
   kind: MachineKind
-  host: string
-  opcua_port: number
-  namespace: number | null
-  ams_net_id: string
-  ads_port: number
-  vnc_enabled: boolean
-  vnc_port: number
-  notes: string
-  has_view_password: boolean
-  has_control_password: boolean
   profile: 'chy' | 'em63' | 'ads'
-  opcua_url: string
   status?: MachineStatus
+  vnc?: boolean
+  host?: string
+  opcua_port?: number
+  namespace?: number | null
+  ams_net_id?: string
+  ads_port?: number
+  vnc_enabled?: boolean
+  vnc_port?: number
+  notes?: string
+  has_view_password?: boolean
+  has_control_password?: boolean
+  vnc_sem_senha?: boolean
+  opcua_url?: string
+}
+
+export interface ClientRow {
+  id: number
+  name: string
+  active: boolean
+  machines: number
 }
 
 /**
  * Campos enviados ao cadastrar/editar; senha em branco = não enviar (o servidor mantém a atual).
  * clear_* apaga a senha guardada. vnc_enabled null = padrão do tipo.
  */
-export type MachineInput = Partial<Omit<Machine, 'id' | 'status' | 'has_view_password' | 'has_control_password' | 'profile' | 'opcua_url' | 'vnc_enabled'>> & {
+export type MachineInput = Partial<Omit<Machine, 'id' | 'status' | 'has_view_password' | 'has_control_password' | 'profile' | 'opcua_url' | 'vnc_enabled' | 'client_name' | 'vnc' | 'vnc_sem_senha'>> & {
+  client?: string
   vnc_enabled?: boolean | null
   vnc_view_password?: string
   vnc_control_password?: string
@@ -68,16 +84,26 @@ export type MachineInput = Partial<Omit<Machine, 'id' | 'status' | 'has_view_pas
 }
 
 export interface MachineList {
-  active_id: number | null
   machines: Machine[]
 }
 
+export interface Support {
+  active: boolean
+  needed: boolean
+  expires?: number
+  by_name?: string
+  on_behalf?: boolean
+  reason?: string
+}
+
 export interface Info {
-  machine_id?: number
-  kind?: MachineKind
+  machine_id: number
+  kind: MachineKind
   client?: string
+  client_id?: number | null
   machine_name: string
-  opcua_url: string
+  /** Só para conta mãe e técnico (fora do "ver como o cliente"). */
+  opcua_url?: string
   simulate: boolean
   profile?: 'chy' | 'em63' | 'ads'
   vnc?: boolean
@@ -85,6 +111,7 @@ export interface Info {
   poll_seconds: number
   kpi_meta: Record<string, { label: string; unit: string; group: string }>
   zones: Zone[]
+  support?: Support
 }
 
 export type Point = [number, number | null]
@@ -130,20 +157,28 @@ export interface VncStatus {
   role: 'view' | 'control' | null
   control_available: boolean
   timeout: number
-  controller: { me: boolean; peer: string; since: number | null; seconds_left: number } | null
+  controller: { me: boolean; peer?: string; label?: string; since: number | null; seconds_left: number } | null
   events?: { time: number; text: string }[]
   /** Só na Beckhoff: estado da ponte que abre o CERHost (Wine) e o serve pelo hub VNC. */
   bridge?: { state: 'stopped' | 'missing' | 'starting' | 'connecting' | 'connected' | 'error'; error: string | null }
 }
 
+/** Evento disparado em qualquer 401 fora do login: o App volta para a tela de login. */
+export const SESSAO_EXPIRADA = 'sessao-expirada'
+
+function checkSession(res: Response, url: string) {
+  if (res.status === 401 && !url.startsWith('/api/login')) window.dispatchEvent(new Event(SESSAO_EXPIRADA))
+}
+
 export async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`O servidor respondeu ${res.status} em ${url}`)
+  const res = await fetch(url, { credentials: 'same-origin' })
+  checkSession(res, url)
+  if (!res.ok) throw new ApiError(await errorMessages(res), res.status)
   return res.json() as Promise<T>
 }
 
 /** Traduz o corpo de erro do FastAPI ({detail: texto} ou {detail: [{loc, msg}]}) em frases para a tela. */
-async function errorMessages(res: Response): Promise<string[]> {
+export async function errorMessages(res: Response): Promise<string[]> {
   try {
     const body = await res.json()
     if (typeof body?.detail === 'string') return [body.detail]
@@ -161,41 +196,58 @@ async function errorMessages(res: Response): Promise<string[]> {
 
 export class ApiError extends Error {
   messages: string[]
-  constructor(messages: string[]) {
+  status: number
+  constructor(messages: string[], status = 0) {
     super(messages.join(' · '))
     this.messages = messages
+    this.status = status
   }
 }
 
-async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
+export async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method,
+    credentials: 'same-origin',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  if (!res.ok) throw new ApiError(await errorMessages(res))
+  checkSession(res, url)
+  if (!res.ok) throw new ApiError(await errorMessages(res), res.status)
   return (res.status === 204 ? undefined : await res.json()) as T
 }
 
+/** Endereço de uma rota da máquina; `asClient` = "ver como o cliente" (`?as=cliente`). */
+export function machineUrl(id: number, path: string, asClient = false): string {
+  const url = `/api/machines/${id}${path}`
+  return asClient ? `${url}${url.includes('?') ? '&' : '?'}as=cliente` : url
+}
+
 export const listMachines = () => getJson<MachineList>('/api/machines')
+export const listClients = () => getJson<ClientRow[]>('/api/clients')
 export const saveMachine = (m: MachineInput, id?: number) =>
   id === undefined ? send<Machine>('POST', '/api/machines', m) : send<Machine>('PUT', `/api/machines/${id}`, m)
 export const deleteMachine = (id: number) => send<void>('DELETE', `/api/machines/${id}`)
-export const activateMachine = (id: number) => send<Machine>('POST', `/api/machines/${id}/activate`)
 export const testMachine = (id: number) =>
   send<{ online: boolean; latency_ms: number | null }>('POST', `/api/machines/${id}/test`)
 
-/** Busca uma URL e repete a cada `everyMs`. */
+/**
+ * Busca uma URL e repete a cada `everyMs`. `dataUrl` diz de qual URL veio `data`: ao trocar a
+ * URL (outra máquina, "ver como o cliente"), quem precisa pode ignorar o dado da URL anterior.
+ */
 export function usePoll<T>(url: string | null, everyMs = 30000) {
-  const [data, setData] = useState<T | null>(null)
+  const [got, setGot] = useState<{ data: T | null; url: string | null }>({ data: null, url: null })
   const [error, setError] = useState<string | null>(null)
+  const [status, setStatus] = useState<number | null>(null)
   const load = useCallback(async () => {
     if (!url) return
     try {
-      setData(await getJson<T>(url))
+      const data = await getJson<T>(url)
+      setGot({ data, url })
       setError(null)
+      setStatus(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
+      setStatus(e instanceof ApiError ? e.status : null)
     }
   }, [url])
   useEffect(() => {
@@ -203,56 +255,63 @@ export function usePoll<T>(url: string | null, everyMs = 30000) {
     const id = window.setInterval(load, everyMs)
     return () => window.clearInterval(id)
   }, [load, everyMs])
-  return { data, error, reload: load, set: setData }
+  const set = useCallback((data: T | null) => setGot({ data, url }), [url])
+  return { data: got.data, dataUrl: got.url, error, status, reload: load, set }
 }
 
-/** Valores ao vivo pelo WebSocket; se ele cair, tenta de novo e usa /api/live enquanto isso. */
-export function useLive() {
+/** WebSocket fechado pelo servidor: sem login (4401) ou máquina que o usuário não vê (4404). */
+export const WS_SEM_LOGIN = 4401
+export const WS_NAO_ENCONTRADA = 4404
+
+/**
+ * Valores ao vivo de UMA máquina pelo WebSocket; se ele cair, tenta de novo e usa o /live
+ * enquanto isso. Cada aba acompanha a sua máquina, sem atrapalhar as outras.
+ */
+export function useLive(machineId: number | null, asClient = false) {
   const [live, setLive] = useState<Live | null>(null)
   const [linked, setLinked] = useState(false)
-  const [change, setChange] = useState<{ id: number; seq: number } | null>(null)
-  const [openSeq, setOpenSeq] = useState(0)
+  const [gone, setGone] = useState(false)
   const retry = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     let socket: WebSocket | null = null
     let stopped = false
     let poll: number | undefined
+    setLive(null)
+    setGone(false)
+    if (machineId === null) return
 
     const fallback = async () => {
       try {
-        setLive(await getJson<Live>('/api/live'))
-      } catch {
-        /* backend fora do ar: o cabeçalho mostra o aviso */
+        setLive(await getJson<Live>(machineUrl(machineId, '/live', asClient)))
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) setGone(true)
       }
     }
 
     const open = () => {
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-      socket = new WebSocket(`${proto}://${window.location.host}/ws`)
+      const q = asClient ? '?as=cliente' : ''
+      socket = new WebSocket(`${proto}://${window.location.host}/ws/machines/${machineId}${q}`)
       socket.onopen = () => {
         setLinked(true)
-        setOpenSeq((n) => n + 1)
         window.clearInterval(poll)
       }
-      let changed = false
-      socket.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data)
-        if (msg.type === 'machine_changed') {
-          changed = true
-          setChange((c) => ({ id: msg.machine_id as number, seq: (c?.seq ?? 0) + 1 }))
-        } else {
-          setLive(msg as Live)
-        }
-      }
-      socket.onclose = () => {
+      socket.onmessage = (ev) => setLive(JSON.parse(ev.data) as Live)
+      socket.onclose = (ev) => {
         setLinked(false)
         if (stopped) return
+        if (ev.code === WS_SEM_LOGIN) {
+          window.dispatchEvent(new Event(SESSAO_EXPIRADA))
+          return
+        }
+        if (ev.code === WS_NAO_ENCONTRADA) {
+          setGone(true)
+          return
+        }
         window.clearInterval(poll)
         poll = window.setInterval(fallback, 5000)
-        // Troca de máquina: o servidor fecha de propósito, então reconecta já no coletor novo.
-        retry.current = window.setTimeout(open, changed ? 300 : 5000)
-        if (changed) fallback()
+        retry.current = window.setTimeout(open, 5000)
       }
     }
     fallback()
@@ -263,10 +322,9 @@ export function useLive() {
       window.clearInterval(poll)
       socket?.close()
     }
-  }, [])
+  }, [machineId, asClient])
 
-  /** openSeq conta as aberturas do /ws: a partir da 2ª, é uma reconexão. */
-  return { live, linked, changedTo: change?.id ?? null, changeSeq: change?.seq ?? 0, openSeq }
+  return { live, linked, gone }
 }
 
 export function num(v: number | string | null | undefined): number | null {

@@ -1,7 +1,8 @@
 import { AlertTriangle, Check, Pencil, Plus, Trash2, Wifi, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { activateMachine, ApiError, deleteMachine, saveMachine, testMachine, usePoll } from './api'
-import type { Machine, MachineInput, MachineKind, MachineList } from './api'
+import { ApiError, deleteMachine, saveMachine, testMachine, usePoll } from './api'
+import type { ClientRow, Machine, MachineInput, MachineKind, MachineList, MachineState } from './api'
+import { isStaff, type Me } from './auth'
 
 const KIND_LABEL: Record<MachineKind, string> = {
   chy: 'CHY · CHL3200',
@@ -36,10 +37,10 @@ const EMPTY: Draft = {
 
 function draftOf(m: Machine): Draft {
   return {
-    client: m.client, name: m.name, kind: m.kind, host: m.host, opcua_port: String(m.opcua_port),
-    namespace: m.namespace === null ? '' : String(m.namespace), ams_net_id: m.ams_net_id,
-    ads_port: String(m.ads_port), vnc_enabled: m.vnc_enabled, vnc_port: String(m.vnc_port),
-    vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: m.notes,
+    client: m.client_name, name: m.name, kind: m.kind, host: m.host ?? '', opcua_port: String(m.opcua_port ?? 4840),
+    namespace: m.namespace == null ? '' : String(m.namespace), ams_net_id: m.ams_net_id ?? '',
+    ads_port: String(m.ads_port ?? 801), vnc_enabled: m.vnc_enabled ?? false, vnc_port: String(m.vnc_port ?? 5900),
+    vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: m.notes ?? '',
   }
 }
 
@@ -129,27 +130,42 @@ function Presence({ m, probe }: { m: Machine; probe?: Probe }) {
   return <span className={`presence ${cls}`}><i aria-hidden="true" />{text}</span>
 }
 
-export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; onChanged?: () => void }) {
-  const { data, error, reload } = usePoll<MachineList>('/api/machines', 10000)
+const STATE_TEXT: Record<MachineState, string> = {
+  produzindo: 'Produzindo', parada: 'Parada', alarme: 'Em alarme', offline: 'Sem conexão',
+}
+const EM_PREPARACAO = 'Em preparação'
+
+export function MachinesPage({ me }: { me: Me }) {
+  const staff = isStaff(me)
+  const mae = me.role === 'mae'  // só a conta mãe cadastra, edita e apaga
+  // conta mãe e técnico filtram por cliente ("0" = em preparação); o cliente vê só as dele
+  const [clientFilter, setClientFilter] = useState('')
+  const [onlyAlarm, setOnlyAlarm] = useState(false)
+  const url = staff && clientFilter !== '' ? `/api/machines?client_id=${clientFilter}` : '/api/machines'
+  const { data, error, reload } = usePoll<MachineList>(url, 10000)
+  const clientsList = usePoll<ClientRow[]>(staff ? '/api/clients' : null, 60000).data
   const [editing, setEditing] = useState<Machine | 'new' | null>(null)
   const [probes, setProbes] = useState<Record<number, Probe>>({})
-  const [pending, setPending] = useState<number | null>(null)
   const [confirmDel, setConfirmDel] = useState<number | null>(null)
   const [notice, setNotice] = useState<string[]>([])
 
+  const shown = useMemo(
+    () => (data?.machines ?? []).filter((m) => !onlyAlarm || (m.status?.active_alarms ?? 0) > 0 || m.status?.state === 'alarme'),
+    [data, onlyAlarm])
   const groups = useMemo(() => {
     const map = new Map<string, Machine[]>()
-    for (const m of data?.machines ?? []) map.set(m.client, [...(map.get(m.client) ?? []), m])
-    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b, 'pt-BR'))
-  }, [data])
-  const clients = groups.map(([c]) => c)
-  const refresh = () => { reload(); onChanged?.() }
+    for (const m of shown) {
+      const key = m.client_id === null ? EM_PREPARACAO : (m.client_name || 'Cliente')
+      map.set(key, [...(map.get(key) ?? []), m])
+    }
+    // em preparação por último
+    return [...map.entries()].sort(([a], [b]) =>
+      a === EM_PREPARACAO ? 1 : b === EM_PREPARACAO ? -1 : a.localeCompare(b, 'pt-BR'))
+  }, [shown])
+  const clients = (clientsList ?? []).map((c) => c.name)
+  const refresh = () => { reload() }
   const fail = (e: unknown) => setNotice(e instanceof ApiError ? e.messages : [e instanceof Error ? e.message : String(e)])
 
-  const open = async (m: Machine) => {
-    setPending(m.id); setNotice([])
-    try { await activateMachine(m.id); reload(); onOpened() } catch (e) { fail(e) } finally { setPending(null) }
-  }
   const test = async (m: Machine) => {
     setProbes((p) => ({ ...p, [m.id]: { busy: true } }))
     try {
@@ -170,11 +186,29 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
       <div className="page-head">
         <div>
           <h2>Máquinas</h2>
-          <p>Cadastre as injetoras e escolha qual o monitor acompanha. O monitor só lê os dados; nada é enviado à máquina.</p>
+          <p>{staff
+            ? 'Máquinas de todos os clientes e as em preparação. O Monitor só lê os dados; nada é enviado à máquina.'
+            : `Máquinas de ${me.client_name || 'sua empresa'}. O Monitor só lê os dados; nada é enviado à máquina.`}</p>
         </div>
         <span className="spacer" />
-        <button className="btn primary" onClick={() => { setEditing('new'); setNotice([]) }}><Plus size={16} aria-hidden="true" />Nova máquina</button>
+        {mae && (
+          <button className="btn primary" onClick={() => { setEditing('new'); setNotice([]) }}><Plus size={16} aria-hidden="true" />Nova máquina</button>
+        )}
       </div>
+
+      {staff && (
+        <div className="filters" role="search" aria-label="Filtrar máquinas">
+          <label className="field">
+            <span>Cliente</span>
+            <select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+              <option value="">Todos</option>
+              {(clientsList ?? []).map((c) => <option key={c.id} value={String(c.id)}>{c.name}{c.active ? '' : ' (desativado)'}</option>)}
+              <option value="0">{EM_PREPARACAO}</option>
+            </select>
+          </label>
+          <label className="check"><input type="checkbox" checked={onlyAlarm} onChange={(e) => setOnlyAlarm(e.target.checked)} />Só com alarme</label>
+        </div>
+      )}
 
       {error && !data && <div className="banner error" role="alert"><AlertTriangle size={18} aria-hidden="true" /><p>Não consegui carregar a lista de máquinas. {error}</p></div>}
       {notice.length > 0 && (
@@ -187,45 +221,52 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
       <div className={`machines-layout${editing ? ' with-form' : ''}`}>
         <div className="stack">
           {data && data.machines.length === 0 && (
-            <div className="panel"><p className="muted" style={{ margin: 0 }}>Nenhuma máquina cadastrada ainda. Use <b>Nova máquina</b> para começar; o tipo <b>Simulada</b> serve para experimentar.</p></div>
+            <div className="panel"><p className="muted" style={{ margin: 0 }}>
+              {!staff ? 'Nenhuma máquina liberada para você ainda. Fale com a Chen Hsong.'
+                : clientFilter !== '' ? 'Nenhuma máquina neste filtro.'
+                : mae ? <>Nenhuma máquina cadastrada ainda. Use <b>Nova máquina</b> para começar; o tipo <b>Simulada</b> serve para experimentar.</>
+                : 'Nenhuma máquina cadastrada ainda.'}
+            </p></div>
+          )}
+          {data && data.machines.length > 0 && shown.length === 0 && (
+            <div className="panel"><p className="muted" style={{ margin: 0 }}>Nenhuma máquina em alarme agora.</p></div>
           )}
           {!data && !error && <p className="muted">Carregando…</p>}
           {groups.map(([client, list]) => (
-            <section key={client} className="panel" aria-label={`Cliente ${client}`}>
+            <section key={client} className="panel" aria-label={client === EM_PREPARACAO ? EM_PREPARACAO : `Cliente ${client}`}>
               <div className="panel-head"><h3>{client}</h3><span className="note">{list.length === 1 ? '1 máquina' : `${list.length} máquinas`}</span></div>
               <ul className="machine-list">
                 {list.map((m) => {
-                  const active = data?.active_id === m.id
+                  const st = m.status?.state ?? null
+                  const alarms = m.status?.active_alarms ?? 0
                   return (
-                    <li key={m.id} className={active ? 'machine-row active' : 'machine-row'}>
+                    <li key={m.id} className="machine-row">
                       <div className="machine-main">
                         <div className="machine-title">
                           <strong>{m.name}</strong>
-                          {active && <span className="chip">Aberta</span>}
+                          {st && <span className={`state-text ${st}`}>{STATE_TEXT[st]}</span>}
+                          {alarms > 0 && <span className="alarm-chip">{alarms === 1 ? '1 alarme' : `${alarms} alarmes`}</span>}
                         </div>
                         <div className="machine-sub">
                           <span>{KIND_LABEL[m.kind]}</span>
-                          <span className="num">{m.host}</span>
+                          {m.host && <span className="num">{m.host}</span>}
                           <Presence m={m} probe={probes[m.id]} />
                         </div>
                       </div>
                       <div className="machine-actions">
-                        <button className="btn primary" disabled={active || pending === m.id} onClick={() => open(m)}>
-                          {pending === m.id ? 'Abrindo…' : 'Abrir'}
-                        </button>
-                        <button className="btn" onClick={() => { setEditing(m); setNotice([]) }}><Pencil size={14} aria-hidden="true" />Editar</button>
-                        <button className="btn" disabled={probes[m.id]?.busy} onClick={() => test(m)}><Wifi size={14} aria-hidden="true" />Testar conexão</button>
-                        {confirmDel === m.id ? (
-                          <span className="confirm">
-                            <button className="btn danger" onClick={() => remove(m)}>Apagar “{m.name}”</button>
-                            <button className="btn" onClick={() => setConfirmDel(null)}>Cancelar</button>
-                          </span>
-                        ) : (
-                          <button className="btn" disabled={active} onClick={() => setConfirmDel(m.id)}
-                            title={active ? 'Abra outra máquina antes de apagar esta.' : undefined}>
-                            <Trash2 size={14} aria-hidden="true" />Apagar
-                          </button>
-                        )}
+                        <a className="btn primary" href={`#/m/${m.id}/geral`}>Abrir</a>
+                        {mae && <button className="btn" onClick={() => { setEditing(m); setNotice([]) }}><Pencil size={14} aria-hidden="true" />Editar</button>}
+                        {staff && <button className="btn" disabled={probes[m.id]?.busy} onClick={() => test(m)}><Wifi size={14} aria-hidden="true" />Testar conexão</button>}
+                        {mae && <>
+                          {confirmDel === m.id ? (
+                            <span className="confirm">
+                              <button className="btn danger" onClick={() => remove(m)}>Apagar “{m.name}”</button>
+                              <button className="btn" onClick={() => setConfirmDel(null)}>Cancelar</button>
+                            </span>
+                          ) : (
+                            <button className="btn" onClick={() => setConfirmDel(m.id)}><Trash2 size={14} aria-hidden="true" />Apagar</button>
+                          )}
+                        </>}
                       </div>
                     </li>
                   )
@@ -235,7 +276,7 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
           ))}
         </div>
 
-        {editing && (
+        {editing && mae && (
           <MachineForm
             key={editing === 'new' ? 'new' : editing.id}
             machine={editing === 'new' ? null : editing}

@@ -1,7 +1,7 @@
 import RFB from '@novnc/novnc/lib/rfb'
 import { Expand, Eye, Hand, KeyRound, LockOpen, RefreshCw, Shrink, Users } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { getJson, type VncStatus } from './api'
+import { getJson, machineUrl, type VncStatus } from './api'
 
 type Estado = 'conectando' | 'senha' | 'conectado' | 'erro'
 
@@ -62,7 +62,9 @@ function mmss(segundos: number): string {
  * A senha digitada define o papel: a de visualização só assiste; a de operação pode assumir o controle.
  * O servidor só repassa toques de quem está com o controle; os de todo o resto são descartados lá.
  */
-export function TelaAoVivo({ machineName, kind }: { machineName?: string; kind?: string }) {
+export function TelaAoVivo({ machineId, machineName, kind, asClient = false }: {
+  machineId: number; machineName?: string; kind?: string; asClient?: boolean
+}) {
   const alvo = useRef<HTMLDivElement>(null)
   const quadro = useRef<HTMLDivElement>(null)
   const [telaCheia, setTelaCheia] = useState(false)
@@ -92,7 +94,8 @@ export function TelaAoVivo({ machineName, kind }: { machineName?: string; kind?:
     setEstado('conectando')
     setDetalhe('')
     // O WebSocket é nosso (o noVNC aceita um já criado) para ler o motivo do fechamento.
-    const ws = new WebSocket(`${proto}://${window.location.host}/ws/vnc?sid=${sid}`, ['binary'])
+    const q = `sid=${sid}${asClient ? '&as=cliente' : ''}`
+    const ws = new WebSocket(`${proto}://${window.location.host}/ws/machines/${machineId}/vnc?${q}`, ['binary'])
     let motivo = ''
     ws.addEventListener('close', (e) => { motivo = e.reason })
     const r = new RFB(alvo.current, ws, { shared: true })
@@ -118,16 +121,16 @@ export function TelaAoVivo({ machineName, kind }: { machineName?: string; kind?:
       r.disconnect()
       rfb.current = null
     }
-  }, [sid])
+  }, [sid, machineId, asClient])
 
   const atualizar = useCallback(async () => {
     try {
-      const novo = await getJson<VncStatus>(`/api/vnc/status?sid=${sid}`)
+      const novo = await getJson<VncStatus>(machineUrl(machineId, `/vnc/status?sid=${sid}`, asClient))
       if (sidAtual.current === sid) setStatus(novo)  // resposta de uma conexão anterior é ignorada
     } catch {
       /* a próxima rodada tenta de novo */
     }
-  }, [sid])
+  }, [sid, machineId, asClient])
 
   // Antes de conectar também se lê o status: na Beckhoff ele diz em que passo está a ponte do CERHost.
   useEffect(() => {
@@ -197,8 +200,9 @@ export function TelaAoVivo({ machineName, kind }: { machineName?: string; kind?:
     setEnviando(true)
     setAviso('')
     try {
-      const res = await fetch('/api/vnc/control', {
+      const res = await fetch(machineUrl(machineId, '/vnc/control'), {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sid, action }),
       })

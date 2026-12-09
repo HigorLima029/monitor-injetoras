@@ -12,14 +12,16 @@ export interface PageProps {
   live: Live | null
   tokens: Tokens
   now: number
+  /** Endereço de uma rota desta máquina: api('/history?...') vira /api/machines/<id>/history?... */
+  api: (path: string) => string
 }
 
 function rangeText(minutes: number) {
   return minutes >= 1440 ? `${minutes / 1440} ${minutes === 1440 ? 'dia' : 'dias'}` : `${minutes / 60} h`
 }
 
-function useHistory(tags: string[], minutes: number) {
-  const url = `/api/history?tags=${encodeURIComponent(tags.join(','))}&minutes=${minutes}`
+function useHistory(api: PageProps['api'], tags: string[], minutes: number) {
+  const url = api(`/history?tags=${encodeURIComponent(tags.join(','))}&minutes=${minutes}`)
   return usePoll<History>(url, minutes > 480 ? 60000 : 15000).data
 }
 
@@ -32,10 +34,10 @@ function scrapPct(prod: Production | null) {
 }
 
 /* ---- Visão geral --------------------------------------------------------- */
-export function Overview({ info, live, tokens }: PageProps) {
-  const prod = usePoll<Production>('/api/production?hours=8', 30000).data
-  const alarms = usePoll<Alarms>('/api/alarms?hours=24', 15000).data
-  const hist = useHistory(['CycleMonitor'], 480)
+export function Overview({ info, live, tokens, api }: PageProps) {
+  const prod = usePoll<Production>(api('/production?hours=8'), 30000).data
+  const alarms = usePoll<Alarms>(api('/alarms?hours=24'), 15000).data
+  const hist = useHistory(api, ['CycleMonitor'], 480)
   const v = live?.values ?? {}
   const active = live?.status.active_alarms.length ?? 0
   const scrap = scrapPct(prod)
@@ -99,10 +101,10 @@ export function Overview({ info, live, tokens }: PageProps) {
 }
 
 /* ---- Temperaturas -------------------------------------------------------- */
-export function Temperatures({ info, live, tokens }: PageProps) {
+export function Temperatures({ info, live, tokens, api }: PageProps) {
   const [minutes, setMinutes] = useState(60)
   const tags = useMemo(() => info.zones.flatMap((z) => [z.actual, z.setpoint]).concat(['TempOilNow', 'TempOil']), [info])
-  const hist = useHistory(tags, minutes)
+  const hist = useHistory(api, tags, minutes)
   const v = live?.values ?? {}
 
   return (
@@ -162,10 +164,10 @@ export function Temperatures({ info, live, tokens }: PageProps) {
 }
 
 /* ---- Produção ------------------------------------------------------------ */
-export function ProductionPage({ live, tokens }: PageProps) {
+export function ProductionPage({ live, tokens, api }: PageProps) {
   const [minutes, setMinutes] = useState(480)
-  const prod = usePoll<Production>(`/api/production?hours=${minutes / 60}`, 30000).data
-  const hist = useHistory(['CycleMonitor', 'InjectMaxPress', 'InjectEndLastPos'], minutes)
+  const prod = usePoll<Production>(api(`/production?hours=${minutes / 60}`), 30000).data
+  const hist = useHistory(api, ['CycleMonitor', 'InjectMaxPress', 'InjectEndLastPos'], minutes)
   const v = live?.values ?? {}
   const target = num(v.TargetProductionCount)
   const count = num(v.ProductionCount)
@@ -231,9 +233,9 @@ export function ProductionPage({ live, tokens }: PageProps) {
 }
 
 /* ---- Alarmes ------------------------------------------------------------- */
-export function AlarmsPage({ now }: PageProps) {
+export function AlarmsPage({ now, api }: PageProps) {
   const [minutes, setMinutes] = useState(1440)
-  const alarms = usePoll<Alarms>(`/api/alarms?hours=${minutes / 60}`, 10000).data
+  const alarms = usePoll<Alarms>(api(`/alarms?hours=${minutes / 60}`), 10000).data
   const events = alarms?.events ?? []
   const ranking = useMemo(() => {
     const m = new Map<string, { label: string; n: number; secs: number }>()
@@ -313,10 +315,10 @@ export function AlarmsPage({ now }: PageProps) {
 }
 
 /* ---- Variáveis ----------------------------------------------------------- */
-export function Variables(_: PageProps) {
+export function Variables({ api }: PageProps) {
   const [q, setQ] = useState('')
   const [nonZero, setNonZero] = useState(false)
-  const data = usePoll<{ total: number; rows: TagRow[] }>(`/api/tags?q=${encodeURIComponent(q)}`, 10000).data
+  const data = usePoll<{ total: number; rows: TagRow[] }>(api(`/tags?q=${encodeURIComponent(q)}`), 10000).data
   const rows = (data?.rows ?? []).filter((r) => !nonZero || (r.value !== 0 && r.value !== null && r.value !== ''))
 
   return (
