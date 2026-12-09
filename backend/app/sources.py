@@ -119,13 +119,19 @@ class OpcUaSource:
 class SimulatedSource:
     """Imita uma injetora produzindo: aquece o canhão, faz ciclos e gera alarmes de vez em quando."""
 
-    def __init__(self, cycle_seconds: float = 24.0, seed: int | None = None):
+    def __init__(self, cycle_seconds: float = 24.0, seed: int | None = None, scrap: float = 0.03,
+                 alarm_prob: float = 0.004, alarm_secs: tuple[float, float] = (40, 120),
+                 start_count: int = 1200, start_bad: int = 14):
+        self.base = cycle_seconds   # ciclo típico desta máquina (perfil do demo)
         self.cycle = cycle_seconds
         self.rng = random.Random(seed)
+        self.scrap = scrap          # fração de peças ruins
+        self.alarm_prob = alarm_prob  # chance de alarme a cada leitura (parada simulada)
+        self.alarm_secs = alarm_secs
         self.t0 = time.time() - 3600  # começa com o canhão já aquecido
         self.last_cycle_end = time.time()
-        self.count = 1200
-        self.bad = 14
+        self.count = start_count
+        self.bad = start_bad
         self.power = 3810.0
         self.alarm_until = 0.0
         self.alarm_tag = ""
@@ -162,15 +168,15 @@ class SimulatedSource:
         if running and now - self.last_cycle_end >= self.cycle:
             self.last_cycle_end = now
             self.count += 1
-            if self.rng.random() < 0.03:
+            if self.rng.random() < self.scrap:
                 self.bad += 1
             self.power += 0.06
-            self.cycle = 24.0 + self.rng.uniform(-1.2, 1.8)
-        if now >= self.alarm_until and self.rng.random() < 0.004:
+            self.cycle = self.base * (1 + self.rng.uniform(-0.05, 0.075))
+        if now >= self.alarm_until and self.rng.random() < self.alarm_prob:
             self.alarm_tag = self.rng.choice(
                 ["WarnFrontSafetyDoorOpen", "WarnCycleTooLong", "WarnProductDropNot", "WarnRobotAlarm"]
             )
-            self.alarm_until = now + self.rng.uniform(40, 120)
+            self.alarm_until = now + self.rng.uniform(*self.alarm_secs)
 
         vals: dict[str, object] = dict(self.recipe)
         for i, (_, now_tag, sp_tag, _min, _max) in enumerate(BARREL_ZONES):

@@ -45,6 +45,9 @@ class MachineManager:
         self._lock = asyncio.Lock()
         self._probes: dict[int, tuple[float | None, float]] = {}  # id -> (latência ms, ts)
         self._status_task: asyncio.Task | None = None
+        # Demo: as máquinas simuladas que não estão abertas continuam "produzindo" em segundo plano,
+        # para o histórico de todas seguir contínuo (comparações, Painel da fábrica, Senhora Chen).
+        self._demo_bg: dict[int, Collector] = {}
 
     # ---- ciclo de vida --------------------------------------------------
     async def start(self) -> None:
@@ -64,13 +67,56 @@ class MachineManager:
             self._status_task = None
         async with self._lock:
             await self._close_current()
+            await self._stop_demo_bg(list(self._demo_bg))
+
+    # ---- demo: simuladas em segundo plano ----------------------------------
+    @property
+    def _demo_live(self) -> bool:
+        return bool(getattr(self.settings, "simulate", False)) and self.source_factory is None
+
+    async def _stop_demo_bg(self, ids: list[int]) -> None:
+        for mid in ids:
+            c = self._demo_bg.pop(mid, None)
+            if c is not None:
+                await self._bounded("simulada em segundo plano", c.stop())
+                c.storage.close()
+
+    async def _sync_demo_bg(self) -> None:
+        """Liga a simulação das máquinas demo que não estão abertas; desliga as que sumiram ou abriram."""
+        if not self._demo_live:
+            return
+        active = self.machine.id if self.machine is not None else None
+        demo_ids = {m.id for m in self.store.list() if m.kind == "demo"} - {active}
+        await self._stop_demo_bg([i for i in self._demo_bg if i not in demo_ids])
+        for mid in sorted(demo_ids - set(self._demo_bg)):
+            m = self.store.get(mid)
+            if m is None:
+                continue
+            c = self._new_collector(m)
+            c.start()
+            self._demo_bg[mid] = c
+
+    def storage_of(self, machine_id: int):
+        """Histórico de uma máquina já aberto pelo Monitor (aberta ou simulada em segundo plano)."""
+        if self.machine is not None and self.machine.id == machine_id and self.collector is not None:
+            return self.collector.storage
+        c = self._demo_bg.get(machine_id)
+        return c.storage if c is not None else None
 
     # ---- troca ----------------------------------------------------------
-    def build_source(self, m: Machine):
+    def build_source(self, m: Machine, storage=None):
         if self.source_factory is not None:
             return self.source_factory(m)
         if m.kind == "demo":
-            return SimulatedSource()
+            from .demo_seed import profile_for
+            p = profile_for(m.name)
+            last = (lambda tag: storage.last_value(tag)) if storage is not None else (lambda tag: None)
+            count, bad = last("ProductionCount"), last("BadProduction")
+            return SimulatedSource(cycle_seconds=p.cycle, seed=p.seed + m.id,
+                                   scrap=min(1.0, p.scrap * p.cavities), alarm_prob=p.alarm_prob,
+                                   alarm_secs=p.alarm_secs,
+                                   start_count=int(count) if count else 1200,  # continua do histórico
+                                   start_bad=int(bad) if bad else 14)
         if m.kind == "em63":
             return Em63Source(m.opcua_url, m.effective_namespace)
         if m.kind == "inovance":
@@ -87,7 +133,7 @@ class MachineManager:
         mdir.mkdir(parents=True, exist_ok=True)
         storage = Storage(str(mdir / f"{m.id}.db"))
         try:
-            source = self.build_source(m)
+            source = self.build_source(m, storage)
             store, mid = self.store, m.id
             return Collector(source, storage, s.poll_seconds, s.full_poll_seconds, s.retention_days,
                              cavities=lambda: store.active_cavities(mid),
@@ -203,6 +249,7 @@ class MachineManager:
             old_c = self.collector
             if old_c is not None:
                 old_c.notify({"type": "machine_changed", "machine_id": machine_id})
+            await self._stop_demo_bg([machine_id])  # mesma máquina não pode ter dois coletores
             await self._close_current()
             collector = self._new_collector(m)
             hub = bridge = bridge_task = None
@@ -230,6 +277,7 @@ class MachineManager:
             self.machine, self.collector, self.hub = m, collector, hub
             self.bridge, self._bridge_task = bridge, bridge_task
             self._start_peripherals()
+            await self._sync_demo_bg()
             log.info("máquina ativa: %s (id %s)", m.name, m.id)
             return m
 
@@ -300,6 +348,10 @@ class MachineManager:
         if self.machine is not None and self.machine.id == machine_id and c is not None:
             return {"online": c.connected and not c.stale, "latency_ms": latency,
                     "checked": checked, "state": c.machine_state()}
+        bg = self._demo_bg.get(machine_id)
+        if bg is not None:
+            return {"online": bg.connected and not bg.stale, "latency_ms": None,
+                    "checked": checked, "state": bg.machine_state()}
         return {"online": None if last is None else latency is not None,
                 "latency_ms": latency, "checked": checked}
 
@@ -340,6 +392,8 @@ class MachineManager:
         while True:
             try:
                 await self.probe_all()
+                async with self._lock:
+                    await self._sync_demo_bg()  # máquina demo nova ou apagada
             except asyncio.CancelledError:
                 raise
             except Exception:
