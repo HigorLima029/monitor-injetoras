@@ -154,6 +154,8 @@ export interface Info {
   profile?: 'chy' | 'em63' | 'ads' | 'inovance'
   vnc?: boolean
   vnc_control?: boolean
+  /** Família do painel (biblioteca de manuais e vídeos): chy, br, beckhoff, inovance. */
+  painel?: string
   poll_seconds: number
   kpi_meta: Record<string, { label: string; unit: string; group: string }>
   zones: Zone[]
@@ -268,7 +270,62 @@ export const savePeripheral = (machineId: number, p: PeripheralInput, id?: numbe
     ? send<Peripheral>('POST', `/api/machines/${machineId}/peripherals`, p)
     : send<Peripheral>('PUT', `/api/peripherals/${id}`, p)
 export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[]) =>
-  send<{ reply: string; tools_used: string[]; model: string; provider: string }>('POST', '/api/assistant/chat', { messages })
+  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[] }>('POST', '/api/assistant/chat', { messages })
+
+// ---- manuais e vídeos de cada painel ------------------------------------
+export type LibStatus = 'aguardando' | 'transcrevendo' | 'pronto' | 'sem_transcricao'
+export interface LibSegment { ini: number; fim: number; texto: string; pt?: string }
+export interface LibItem {
+  id: string
+  familia: string
+  familia_nome: string
+  tipo: 'video' | 'documento'
+  titulo: string
+  arquivo: string
+  nome_original: string
+  enviado_em: number
+  tamanho: number
+  idioma: string
+  status: LibStatus
+  erro: string
+  duracao: number | null
+  tem_transcricao: boolean
+  tem_texto: boolean
+  transcricao?: LibSegment[]
+}
+export interface LibList { familias: Record<string, string>; painel_aberto: string | null; transcreve: boolean; max_mb: number; itens: LibItem[] }
+/** Vídeo/manual que a Senhora Chen citou: vira botão que abre no minuto (ou na página). */
+export interface LibSource { familia: string; id: string; titulo: string; tipo: 'video' | 'documento'; minuto?: string | null; segundos?: number | null; pagina?: number | null }
+export const libFileUrl = (it: { familia: string; id: string }, download = false) =>
+  `/api/biblioteca/${it.familia}/${it.id}/arquivo${download ? '?download=1' : ''}`
+export const libLink = (s: { familia: string; id: string; segundos?: number | null }) =>
+  `#biblioteca?f=${s.familia}&i=${encodeURIComponent(s.id)}${s.segundos ? `&t=${s.segundos}` : ''}`
+export const getLibItem = (familia: string, id: string) => getJson<LibItem>(`/api/biblioteca/${familia}/${id}`)
+export const updateLibItem = (familia: string, id: string, changes: { titulo?: string; familia?: string }) =>
+  send<LibItem>('PATCH', `/api/biblioteca/${familia}/${id}`, changes)
+export const deleteLibItem = (familia: string, id: string) => send<void>('DELETE', `/api/biblioteca/${familia}/${id}`)
+export const retranscribeLibItem = (familia: string, id: string) => send<{ status: string }>('POST', `/api/biblioteca/${familia}/${id}/transcrever`)
+export async function setLibTranscript(familia: string, id: string, file: File): Promise<LibItem> {
+  const res = await fetch(`/api/biblioteca/${familia}/${id}/transcricao`, { method: 'PUT', body: file })
+  if (!res.ok) throw new ApiError(await errorMessages(res))
+  return res.json() as Promise<LibItem>
+}
+/** Envia o arquivo direto no corpo, com progresso (vídeos são grandes). */
+export function uploadLibFile(familia: string, file: File, titulo: string, onProgress: (frac: number) => void): Promise<LibItem> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `/api/biblioteca/${familia}?nome=${encodeURIComponent(file.name)}&titulo=${encodeURIComponent(titulo)}`)
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(JSON.parse(xhr.responseText) as LibItem); return }
+      let msg = `O servidor respondeu ${xhr.status}`
+      try { const b = JSON.parse(xhr.responseText); if (typeof b?.detail === 'string') msg = b.detail } catch { /* sem corpo */ }
+      reject(new ApiError([msg]))
+    }
+    xhr.onerror = () => reject(new ApiError(['A conexão caiu durante o envio. Tente de novo.']))
+    xhr.send(file)
+  })
+}
 /** Voz -> texto: manda o áudio gravado direto no corpo (sem multipart). */
 export async function transcribeAudio(audio: Blob): Promise<string> {
   const res = await fetch('/api/assistant/transcribe', {

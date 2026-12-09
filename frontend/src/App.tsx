@@ -1,4 +1,4 @@
-import { AlertTriangle, Boxes, Sparkles, Wrench, ClipboardList, Factory, FileDown, PauseCircle, SlidersHorizontal, Server, MonitorPlay, LayoutDashboard, ListTree, Monitor, Moon, Package, Sun, SunMoon, Thermometer, Tv, BarChart3 } from 'lucide-react'
+import { AlertTriangle, Boxes, Sparkles, Wrench, ClipboardList, Factory, FileDown, PauseCircle, SlidersHorizontal, Server, MonitorPlay, LayoutDashboard, ListTree, Monitor, Moon, Package, Sun, SunMoon, Thermometer, Tv, BarChart3, BookOpen } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Info, MachineList } from './api'
 import { activateMachine, getJson, usePoll, useLive } from './api'
@@ -10,6 +10,7 @@ import { ParamsPage } from './ParamsPage'
 import { ReportsPage } from './ReportsPage'
 import { AuvoPage } from './AuvoPage'
 import { ComparePage } from './ComparePage'
+import { BibliotecaPage } from './BibliotecaPage'
 import { FactoryPanel } from './FactoryPanel'
 import { SenhoraChenPage } from './SenhoraChenPage'
 import { StateBadge } from './components/widgets'
@@ -20,7 +21,7 @@ import { ago } from './format'
 import { AlarmsPage, Overview, ProductionPage, Temperatures, Variables, type PageProps } from './pages'
 import { useTheme, type ThemeChoice } from './theme'
 
-type PageId = 'maquinas' | 'moldes' | 'ordens' | 'auvo' | 'comparar' | 'geral' | 'fabrica' | 'chen' | 'painel' | 'tela' | 'temperaturas' | 'producao' | 'paradas' | 'parametros' | 'relatorios' | 'alarmes' | 'variaveis'
+type PageId = 'maquinas' | 'moldes' | 'ordens' | 'auvo' | 'comparar' | 'geral' | 'fabrica' | 'chen' | 'biblioteca' | 'painel' | 'tela' | 'temperaturas' | 'producao' | 'paradas' | 'parametros' | 'relatorios' | 'alarmes' | 'variaveis'
 
 const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps) => ReactNode }[] = [
   { id: 'maquinas', label: 'Máquinas', icon: <Server size={18} />, render: () => null /* desenhada no App, que passa os callbacks */ },
@@ -31,6 +32,7 @@ const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
   { id: 'fabrica', label: 'Painel da fábrica', icon: <Tv size={18} />, render: (p) => <FactoryPanel live={p.live} /> },
   { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={p.info.machine_id} machineId={p.info.machine_id} machineName={p.info.machine_name ?? 'máquina aberta'} /> },
+  { id: 'biblioteca', label: 'Manuais e vídeos', icon: <BookOpen size={18} />, render: (p) => <BibliotecaPage key={p.info.painel ?? ''} painel={p.info.painel} machineName={p.info.machine_name} /> },
   { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => p.info.profile === 'inovance'
     ? <EstoPanel status={p.live?.status ?? null} />
     : <HmiPanel status={p.live?.status ?? null} /> },
@@ -55,7 +57,7 @@ function BrandLogo({ onFail }: { onFail: () => void }) {
 const THEME_TEXT: Record<ThemeChoice, string> = { auto: 'Tema: do sistema', light: 'Tema: claro', dark: 'Tema: escuro' }
 
 function pageFromHash(): PageId {
-  const h = window.location.hash.replace('#', '') as PageId
+  const h = window.location.hash.replace('#', '').split('?')[0] as PageId
   return PAGES.some((p) => p.id === h) ? h : 'geral'
 }
 

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
+import shutil
+import tempfile
 import time
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
@@ -28,11 +31,15 @@ from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .orders import RUNNING, Order
 from .assistant import Assistant, AssistantError, Tool, build_configs
 from .knowledge import KnowledgeBase
+from . import library as lib
+from .library import FAMILIAS, Library, familia_da_maquina
 from .tts import TTSError, stream as tts_stream, synthesize
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+log = logging.getLogger("monitor")
 
 SEM_MAQUINA = "Nenhuma máquina aberta. Cadastre uma em Máquinas."
 
@@ -487,7 +494,9 @@ _KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY
 
 def _machine_desc(m) -> str:
     kind = _KIND_DESC.get(getattr(m, "kind", ""), getattr(m, "kind", ""))
-    return f"{m.name} (conexão: {kind}; confirme modelo e controlador com o usuário)" if kind else m.name
+    painel = FAMILIAS[familia_da_maquina(m)]
+    return (f"{m.name} (painel {painel}; conexão: {kind}; confirme modelo e controlador com o usuário)"
+            if kind else m.name)
 
 
 def _tool_comparar(periodo: str = "7d") -> dict:
@@ -506,6 +515,55 @@ def _tool_manual(busca: str = "", familia: str = "") -> dict:
     if not achados:
         return {"resultado": "nada encontrado nos manuais para essa busca", "documentos": kb.documents}
     return {"trechos": achados}
+
+
+_LIBS: dict[str, Library] = {}
+# Trechos de manuais/vídeos que a Senhora Chen consultou nesta pergunta (viram botões na tela).
+_LIB_HITS: contextvars.ContextVar[list | None] = contextvars.ContextVar("lib_hits", default=None)
+
+
+def _lib() -> Library:
+    folder = getattr(_mgr(app).settings, "biblioteca_dir", "") or "data/biblioteca"
+    if folder not in _LIBS:
+        _LIBS[folder] = Library(folder)
+    return _LIBS[folder]
+
+
+def _tool_biblioteca(busca: str = "") -> dict:
+    fam = familia_da_maquina(_machine(app))
+    fams = [fam, "geral"]
+    achados = _lib().search(str(busca)[:300], fams)
+    hits = _LIB_HITS.get()
+    if hits is not None:
+        hits += achados
+    if not achados:
+        cat = _lib().catalog(fams)
+        return {"resultado": f"nada encontrado nos manuais e vídeos do painel {FAMILIAS[fam]} para essa busca",
+                "material_cadastrado": cat or "nenhum manual ou vídeo cadastrado para este painel"}
+    return {"painel": FAMILIAS[fam], "trechos": achados}
+
+
+def _lib_has_text() -> bool:
+    try:
+        fams = [familia_da_maquina(_machine(app)), "geral"]
+    except HTTPException:
+        return False
+    return any(i.get("transcricao") or i.get("texto_paginas") for i in _lib().items(fams))
+
+
+def _sources(reply: str, hits: list[dict]) -> list[dict]:
+    """Vídeos/manuais citados na resposta (pelo título), um por arquivo: o trecho do minuto citado."""
+    text = lib._fold(reply)
+    chosen: dict[tuple, dict] = {}
+    for h in hits:
+        if lib._fold(h["titulo"]) not in text:
+            continue
+        key = (h["familia"], h["id"])
+        cites_minute = bool(h.get("minuto")) and h["minuto"] in reply
+        if key not in chosen or (cites_minute and not chosen[key]["_m"]):
+            chosen[key] = {**h, "_m": cites_minute}
+    keep = ("familia", "id", "titulo", "tipo", "minuto", "segundos", "pagina")
+    return [{k: h.get(k) for k in keep} for h in chosen.values()][:3]
 
 
 _H = {"type": "object", "properties": {"horas": {"type": "number", "description": "período em horas (1 a 168)"}}}
@@ -529,6 +587,10 @@ ASSISTANT_TOOLS = [
              "busca": {"type": "string", "description": "palavras-chave: código e texto do alarme, sintoma, peça ou especificação"},
              "familia": {"type": "string", "description": "família/modelo/controlador, se souber (ex.: JM MK6 PRO, B&R SmartMold 9)"}},
           "required": ["busca"]}, _tool_manual),
+    Tool("manuais_e_videos", "Busca nos vídeos de treinamento e manuais cadastrados para o PAINEL desta máquina (CHY, B&R, Beckhoff ou Inovance) e nos gerais: como operar, ajustar, configurar, onde fica cada tela. Devolve trechos com título, minuto do vídeo (ou página do manual).",
+         {"type": "object", "properties": {
+             "busca": {"type": "string", "description": "o que a pessoa quer saber, em palavras-chave"}},
+          "required": ["busca"]}, _tool_biblioteca, has_content=lambda: _lib_has_text()),
     Tool("perifericos", "Periféricos ligados à máquina (ex.: alimentador Shini): estado agora e eventos das últimas 24 h.", _NONE, _tool_perifericos),
 ]
 
@@ -563,11 +625,16 @@ def assistant_status():
 @app.post("/api/assistant/chat")
 async def assistant_chat(body: ChatIn):
     m = _machine(app)
+    hits: list[dict] = []
+    token = _LIB_HITS.set(hits)
     try:
         reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], _machine_desc(m), _kb().guide())
     except AssistantError as exc:
         raise HTTPException(503, str(exc))
-    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider}
+    finally:
+        _LIB_HITS.reset(token)
+    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider,
+            "fontes": _sources(reply.text, hits)}
 
 
 class SpeakIn(BaseModel):
@@ -611,6 +678,243 @@ async def assistant_transcribe(request: Request):
     except AssistantError as exc:
         raise HTTPException(503, str(exc))
     return {"text": text}
+
+
+# ---- manuais e vídeos de cada painel --------------------------------------
+_LIB_JOBS: dict[tuple[str, str], asyncio.Task] = {}
+
+
+def _lib_item_or_404(familia: str, id: str) -> dict:
+    if familia not in FAMILIAS:
+        raise HTTPException(404, "Painel desconhecido.")
+    item = _lib().get(familia, id)
+    if item is None:
+        raise HTTPException(404, "Arquivo não encontrado na biblioteca.")
+    return item
+
+
+async def _run(*cmd: str) -> tuple[int, bytes, bytes]:
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate()
+    return proc.returncode or 0, out, err
+
+
+async def _extract_audio(video: Path) -> tuple[bytes, float | None]:
+    """Áudio mono 16 kHz / 32 kbps em mp3: ~240 KB por minuto, cabe no limite de 25 MB do Groq."""
+    if not shutil.which("ffmpeg"):
+        raise AssistantError("O servidor não tem o ffmpeg instalado (precisa dele para tirar o áudio do vídeo).")
+    duration = None
+    if shutil.which("ffprobe"):
+        code, out, _ = await _run("ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                  "-of", "default=nw=1:nk=1", str(video))
+        try:
+            duration = round(float(out.decode().strip()), 1) if code == 0 else None
+        except ValueError:
+            duration = None
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = Path(tmp) / "audio.mp3"
+        code, _, err = await _run("ffmpeg", "-v", "error", "-y", "-i", str(video), "-vn", "-ac", "1",
+                                  "-ar", "16000", "-b:a", "32k", str(dst))
+        if code != 0 or not dst.is_file():
+            log.warning("ffmpeg falhou: %s", err.decode(errors="replace")[-400:])
+            raise AssistantError("Não consegui tirar o áudio do vídeo (arquivo sem áudio ou corrompido).")
+        return dst.read_bytes(), duration
+
+
+async def _process_item(familia: str, id: str) -> None:
+    """Vídeo: transcreve com os tempos e traduz para o português. Documento: extrai o texto."""
+    library = _lib()
+    item = library.get(familia, id)
+    if item is None:
+        return
+    if item["tipo"] == "documento":
+        await asyncio.to_thread(library.extract_text, item)
+        item["status"] = "pronto"
+        library.save(item)
+        return
+    item.update(status="transcrevendo", erro="")
+    library.save(item)
+    duration = None
+    try:
+        if not _assistant().video_stt_ready:
+            raise AssistantError("Para transcrever vídeos falta a chave do Groq ou da OpenAI no .env.")
+        audio, duration = await _extract_audio(library.file_of(item))
+        item["duracao"] = duration
+        lang, segs = await _assistant().transcribe_segments(audio)
+        if lang and lang != "pt" and segs:
+            try:
+                pt = await _assistant().translate_lines([s["texto"] for s in segs], lang)
+                for s, t in zip(segs, pt):
+                    s["pt"] = t
+            except AssistantError as exc:  # sem tradução a transcrição original ainda serve
+                log.warning("tradução da transcrição falhou: %s", exc)
+        current = library.get(familia, id)
+        if current is None:  # apagado enquanto transcrevia
+            return
+        current.update(transcricao=segs, idioma=lang, duracao=duration, status="pronto", erro="")
+        library.save(current)
+    except AssistantError as exc:
+        current = library.get(familia, id)
+        if current is not None:
+            current.update(status="sem_transcricao", erro=str(exc), duracao=duration)
+            library.save(current)
+    except Exception:
+        log.exception("falha ao processar %s/%s", familia, id)
+        current = library.get(familia, id)
+        if current is not None:
+            current.update(status="sem_transcricao", erro="Erro inesperado ao transcrever. Veja o log do Monitor.")
+            library.save(current)
+
+
+def _start_processing(familia: str, id: str) -> None:
+    key = (familia, id)
+    job = _LIB_JOBS.get(key)
+    if job and not job.done():
+        return
+    _LIB_JOBS[key] = asyncio.get_running_loop().create_task(_process_item(familia, id))
+
+
+@app.get("/api/biblioteca")
+async def biblioteca_list(familia: str = Query("", max_length=20)):
+    """Sem familia: tudo. Com familia: aquele painel + os gerais."""
+    fams = None
+    if familia:
+        if familia not in FAMILIAS:
+            raise HTTPException(404, "Painel desconhecido.")
+        fams = [familia] if familia == "geral" else [familia, "geral"]
+    mgr = _mgr(app)
+    active = mgr.store.get(mgr.store.active_id()) if mgr.store.active_id() is not None else None
+    return {"familias": FAMILIAS, "painel_aberto": familia_da_maquina(active) if active else None,
+            "transcreve": bool(_assistant().video_stt_ready), "max_mb": getattr(mgr.settings, "biblioteca_max_mb", 1024),
+            "itens": [Library.public(i) for i in _resume_pending(_lib().items(fams))]}
+
+
+def _resume_pending(items: list[dict]) -> list[dict]:
+    """Vídeo que ficou na fila (ex.: o Monitor reiniciou no meio da transcrição) volta a ser processado."""
+    for i in items:
+        job = _LIB_JOBS.get((i["familia"], i["id"]))
+        if i.get("status") in ("aguardando", "transcrevendo") and not (job and not job.done()):
+            _start_processing(i["familia"], i["id"])
+    return items
+
+
+@app.get("/api/biblioteca/{familia}/{id}")
+def biblioteca_item(familia: str, id: str):
+    return Library.public(_lib_item_or_404(familia, id), with_transcript=True)
+
+
+@app.get("/api/biblioteca/{familia}/{id}/arquivo")
+def biblioteca_file(familia: str, id: str, download: bool = False):
+    """Serve o arquivo (com Range: o vídeo pula direto para o minuto). download=1 baixa com o nome original."""
+    item = _lib_item_or_404(familia, id)
+    path = _lib().file_of(item)
+    if not path.is_file():
+        raise HTTPException(404, "O arquivo sumiu da pasta da biblioteca.")
+    name = item.get("nome_original") or item["arquivo"]
+    return FileResponse(path, media_type=lib.media_type(item["arquivo"]),
+                        filename=name if download else None,
+                        content_disposition_type="attachment" if download else "inline",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/biblioteca/{familia}", status_code=201)
+async def biblioteca_upload(familia: str, request: Request, nome: str = Query(..., max_length=200),
+                            titulo: str = Query("", max_length=120)):
+    """Corpo = o arquivo, sem multipart (vídeos grandes vão direto para o disco, em pedaços)."""
+    if familia not in FAMILIAS:
+        raise HTTPException(404, "Painel desconhecido.")
+    library = _lib()
+    try:
+        item = library.new_item(familia, nome, titulo.strip())
+    except ValueError:
+        raise HTTPException(422, "Tipo de arquivo não aceito. Vídeo: MP4, WebM ou MOV. Documento: PDF, TXT, MD, "
+                                 "Word, Excel, PowerPoint, PNG ou JPG.")
+    limit = getattr(_mgr(app).settings, "biblioteca_max_mb", 1024) * 1024 * 1024
+    dst = library.file_of(item)
+    tmp = dst.with_suffix(dst.suffix + ".parte")
+    size, head = 0, b""
+    try:
+        with tmp.open("wb") as f:
+            async for chunk in request.stream():
+                if len(head) < 16:
+                    head += chunk[:16]
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"Arquivo grande demais (máximo {limit // (1024 * 1024)} MB).")
+                f.write(chunk)
+        if size == 0:
+            raise HTTPException(422, "O arquivo chegou vazio.")
+        if not lib.looks_valid(dst.suffix, head):
+            raise HTTPException(422, "O conteúdo do arquivo não confere com a extensão. Envie o arquivo original.")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    item["tamanho"] = size
+    library.save(item)
+    _start_processing(familia, item["id"])
+    return Library.public(item)
+
+
+class LibItemUpdate(BaseModel):
+    titulo: str | None = None
+    familia: str | None = None
+
+
+@app.patch("/api/biblioteca/{familia}/{id}")
+def biblioteca_update(familia: str, id: str, body: LibItemUpdate):
+    """Renomeia ou muda de painel (ex.: vídeo enviado para a CHY que era da B&R)."""
+    library = _lib()
+    item = _lib_item_or_404(familia, id)
+    if body.titulo is not None:
+        if not body.titulo.strip():
+            raise HTTPException(422, "O título não pode ficar vazio.")
+        item["titulo"] = body.titulo.strip()[:120]
+    if body.familia and body.familia != familia:
+        if body.familia not in FAMILIAS:
+            raise HTTPException(422, "Painel desconhecido.")
+        if item.get("status") == "transcrevendo":
+            raise HTTPException(409, "Espere terminar a transcrição para mudar de painel.")
+        new_dir = library.dir(body.familia)
+        new_dir.mkdir(parents=True, exist_ok=True)
+        library.file_of(item).replace(new_dir / item["arquivo"])
+        library.dir(familia).joinpath(f"{id}.json").unlink(missing_ok=True)
+        item["familia"] = body.familia
+    library.save(item)
+    return Library.public(item)
+
+
+@app.put("/api/biblioteca/{familia}/{id}/transcricao")
+async def biblioteca_set_transcript(familia: str, id: str, request: Request):
+    """Legenda pronta (.srt, .vtt ou linhas "1:12 texto"), para quando não houver chave de IA."""
+    library = _lib()
+    item = _lib_item_or_404(familia, id)
+    if item["tipo"] != "video":
+        raise HTTPException(422, "Só vídeos têm transcrição.")
+    raw = await request.body()
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(413, "Legenda grande demais.")
+    segs = lib.parse_subtitles(raw.decode("utf-8", errors="replace"))
+    if not segs:
+        raise HTTPException(422, "Não achei os tempos na legenda. Use .srt, .vtt ou linhas como \"1:12 texto\".")
+    item.update(transcricao=segs, idioma="pt", status="pronto", erro="")
+    library.save(item)
+    return Library.public(item, with_transcript=True)
+
+
+@app.post("/api/biblioteca/{familia}/{id}/transcrever", status_code=202)
+async def biblioteca_retranscribe(familia: str, id: str):
+    item = _lib_item_or_404(familia, id)
+    if item["tipo"] != "video":
+        raise HTTPException(422, "Só vídeos são transcritos.")
+    _start_processing(familia, id)
+    return {"status": "transcrevendo"}
+
+
+@app.delete("/api/biblioteca/{familia}/{id}", status_code=204)
+def biblioteca_delete(familia: str, id: str):
+    _lib_item_or_404(familia, id)
+    _lib().delete(familia, id)
+    return Response(status_code=204)
 
 # ---- moldes ------------------------------------------------------------
 class MoldIn(BaseModel):
@@ -731,6 +1035,7 @@ def info():
         "poll_seconds": mgr.settings.poll_seconds,
         "kpi_meta": KPI_META,
         "profile": m.profile,
+        "painel": familia_da_maquina(m),
         "vnc": vnc,
         "vnc_control": bool(m.vnc_control_password) and vnc,
         "zones": [{"label": z[0], "actual": z[1], "setpoint": z[2], "min": z[3], "max": z[4]}

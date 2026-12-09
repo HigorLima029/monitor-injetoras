@@ -1,10 +1,10 @@
-import { Loader2, Mic, Send, Sparkles, Square, Trash2, Volume2, VolumeX } from 'lucide-react'
+import { FileText, Loader2, Mic, PlayCircle, Send, Sparkles, Square, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { ApiError, askAssistant, transcribeAudio, usePoll } from './api'
+import { ApiError, askAssistant, libLink, transcribeAudio, usePoll, type LibSource } from './api'
 import { micSupported, useRecorder, useSpeaker } from './useVoice'
 
-interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
+interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; fontes?: LibSource[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
 
 // Histórico da conversa, por máquina, guardado no navegador (sobrevive a trocar de tela e recarregar).
 // Quando houver login, passa para o servidor, por usuário.
@@ -41,6 +41,7 @@ const TOOL_TEXT: Record<string, string> = {
   alarmes: 'alarmes', parametros_alterados: 'parâmetros', perifericos: 'periféricos',
   manual_chen_hsong: 'manuais Chen Hsong',
   comparar_maquinas: 'comparação das máquinas',
+  manuais_e_videos: 'manuais e vídeos do painel',
 }
 
 const SUGESTOES = [
@@ -53,6 +54,7 @@ const SUGESTOES = [
   'Qual máquina rendeu mais e qual rendeu menos nos últimos 7 dias?',
   'O que significa o alarme 9 da B&R SmartMold 9?',
   'Qual a força de fechamento da JM208 MK6 PRO?',
+  'Como ajusto a baixa pressão e a segurança do molde?',
 ]
 
 /** Senhora Chen (teste): perguntas sobre a máquina aberta. Só leitura. */
@@ -94,7 +96,7 @@ export function SenhoraChenPage({ machineName, machineId }: { machineName: strin
     setBusy(true)
     try {
       const r = await askAssistant(history.map(({ role, content }) => ({ role, content })))
-      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, provider: r.provider, at: Date.now() }])
+      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, fontes: r.fontes, provider: r.provider, at: Date.now() }])
       if (voice && vozLigada && mounted.current) speaker.speak(r.reply)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Não consegui falar com a Senhora Chen agora.'
@@ -170,7 +172,7 @@ export function SenhoraChenPage({ machineName, machineId }: { machineName: strin
       <div className="chen-log" role="log" aria-live="polite">
         {msgs.length === 0 && (
           <div className="chen-empty">
-            <p>Olá! Sou a Senhora Chen. Posso responder sobre produção, paradas, OEE, ordens, alarmes, parâmetros e periféricos da máquina aberta, e tirar dúvidas técnicas pelos manuais e catálogos Chen Hsong.</p>
+            <p>Olá! Sou a Senhora Chen. Posso responder sobre produção, paradas, OEE, ordens, alarmes, parâmetros e periféricos da máquina aberta, e tirar dúvidas técnicas pelos manuais Chen Hsong e pelos manuais e vídeos de treinamento do painel.</p>
             <div className="chen-sugs">
               {SUGESTOES.map((s) => (
                 <button key={s} className="chip-btn" onClick={() => void ask(s)} disabled={busy || status?.configured === false}>{s}</button>
@@ -186,6 +188,16 @@ export function SenhoraChenPage({ machineName, machineId }: { machineName: strin
           {novoDia && <div className="chen-dia" role="separator"><span>{rotuloDia(m.at!)}</span></div>}
           <div className={`chen-msg ${m.role}${m.error ? ' error' : ''}`} title={hora(m.at)}>
             <div className="chen-bubble">{m.content}</div>
+            {m.fontes && m.fontes.length > 0 && (
+              <div className="chen-fontes">
+                {m.fontes.map((f) => (
+                  <a key={`${f.id}-${f.segundos ?? f.pagina ?? ''}`} className="chip-btn" href={libLink(f)}>
+                    {f.tipo === 'video' ? <PlayCircle size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
+                    {f.tipo === 'video' ? 'Assistir' : 'Abrir'}: {f.titulo}{f.minuto ? ` · ${f.minuto}` : f.pagina ? ` · p. ${f.pagina}` : ''}
+                  </a>
+                ))}
+              </div>
+            )}
             {m.role === 'user' && (m.voice || m.at) && <span className="muted small">{[m.voice && 'falado', hora(m.at)].filter(Boolean).join(' · ')}</span>}
             {m.role === 'assistant' && !m.error && (
               <span className="chen-meta muted small">
