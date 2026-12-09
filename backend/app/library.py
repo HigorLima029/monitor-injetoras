@@ -38,7 +38,7 @@ DOC_EXTS = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".md
             ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 TEXT_EXTS = {".txt", ".md"}
-WINDOW_SECONDS = 35      # trechos de vídeo entregues à IA: ~35 s de fala cada
+WINDOW_SECONDS = 30      # trechos de vídeo entregues à IA: ~30 s de fala cada
 MAX_RESULTS = 3
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 
@@ -150,23 +150,23 @@ class _Chunk:
     text: str
     tf: Counter
     length: int
+    falas: list | None = None   # vídeo: [(segundo, texto)] de cada frase do trecho
 
 
-def _windows(segments: list[dict]) -> list[tuple[float, str]]:
-    """Junta os segmentos da transcrição em janelas de ~35 s (cada uma com o minuto de início)."""
-    out, start, buf = [], None, []
+def _windows(segments: list[dict]) -> list[list[tuple[float, str]]]:
+    """Junta as frases da transcrição em janelas de ~30 s, guardando o segundo de cada frase."""
+    out, cur = [], []
     for s in segments:
         txt = (s.get("pt") or s.get("texto") or "").strip()
         if not txt:
             continue
-        if start is None:
-            start = float(s.get("ini") or 0)
-        buf.append(txt)
-        if float(s.get("fim") or s.get("ini") or 0) - start >= WINDOW_SECONDS:
-            out.append((start, " ".join(buf)))
-            start, buf = None, []
-    if buf:
-        out.append((start or 0.0, " ".join(buf)))
+        ini = float(s.get("ini") or 0)
+        cur.append((ini, txt))
+        if float(s.get("fim") or ini) - cur[0][0] >= WINDOW_SECONDS:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
     return out
 
 
@@ -292,9 +292,10 @@ class Library:
         for item in self.items():
             head = f"{item.get('titulo', '')}\n"
             if item.get("tipo") == "video":
-                for ini, txt in _windows(item.get("transcricao") or []):
+                for falas in _windows(item.get("transcricao") or []):
+                    txt = " ".join(t for _, t in falas)
                     tf = Counter(tokens(head + txt))
-                    chunks.append(_Chunk(item, ini, None, txt, tf, sum(tf.values()) or 1))
+                    chunks.append(_Chunk(item, falas[0][0], None, txt, tf, sum(tf.values()) or 1, falas))
             for n, page in enumerate(item.get("texto_paginas") or [], 1):
                 for piece in _split(page, 1000) if page else []:
                     tf = Counter(tokens(head + piece))
@@ -327,13 +328,26 @@ class Library:
             it = c.item
             hit = {"titulo": it["titulo"], "tipo": it["tipo"], "painel": FAMILIAS.get(it["familia"], ""),
                    "familia": it["familia"], "id": it["id"], "trecho": c.text[:900]}
-            if c.ini is not None:
-                hit["minuto"] = tempo(c.ini)
-                hit["segundos"] = int(c.ini)
+            if c.falas:
+                best = self._best_line(c.falas, q)
+                hit["minuto"] = tempo(best)
+                hit["segundos"] = int(best)
+                # cada frase com o seu minuto: a IA cita o minuto da frase que responde
+                hit["trecho"] = "\n".join(f"{tempo(t)} {txt}" for t, txt in c.falas)[:1400]
+                hit["minutos_do_trecho"] = {tempo(t): int(t) for t, _ in c.falas}
             if c.pagina is not None:
                 hit["pagina"] = c.pagina
             out.append(hit)
         return out
+
+    def _best_line(self, falas: list[tuple[float, str]], q: set[str]) -> float:
+        """Segundo da frase do trecho que mais combina com a pergunta (empate: a primeira)."""
+        best, best_s = falas[0][0], 0.0
+        for t, txt in falas:
+            s = sum(math.log(1 + len(self._chunks) / (1 + self._df[w])) for w in set(tokens(txt)) & q)
+            if s > best_s:
+                best, best_s = t, s
+        return best
 
     def catalog(self, familias: list[str]) -> list[dict]:
         return [{"titulo": i["titulo"], "tipo": i["tipo"], "painel": FAMILIAS.get(i["familia"], ""),
