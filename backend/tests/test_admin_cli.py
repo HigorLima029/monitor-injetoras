@@ -178,3 +178,13 @@ def test_cancelar_nao_grava():
     out = io.StringIO()
     rc = admin.main(["criar-mae", "--usuario", "h", "--nome", "H"], getpass=eof, out=out, store=store)
     assert rc == 1 and "Cancelado." in out.getvalue() and store.list_users() == []
+
+
+def test_tem_mae_responde_pelo_codigo_de_saida():
+    """O run.sh pergunta se já existe conta mãe (0 = sim, 1 = não) sem imprimir nada de sigiloso."""
+    store = AccountStore(":memory:")
+    rc, out = run(["tem-mae"], store)
+    assert rc == 1 and out == ""
+    store.add_user("higor", "Higor", "mae", SENHA, totp_secret="JBSWY3DPEHPK3PXP")
+    rc, out = run(["tem-mae"], store)
+    assert rc == 0 and out == ""

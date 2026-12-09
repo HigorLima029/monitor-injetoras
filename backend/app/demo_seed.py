@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import math
 import random
+import secrets
 import sys
 import time
 
+from .accounts import AccountStore
 from .config import settings
+from .security import new_totp_secret, otpauth_uri
 from .storage import Storage
 
 SETPOINTS = {"TempNozzle": 99.0, "TempZ1": 270.0, "TempZ2": 260.0, "TempZ3": 250.0,
@@ -57,9 +60,39 @@ def seed(storage: Storage, hours: float = 8, step: float = 30, seed_value: int =
         storage.close_alarm(tag, b)
 
 
+def seed_demo_account(store: AccountStore) -> tuple[str, str] | None:
+    """Conta mãe "demo" com senha e 2º fator aleatórios (só no modo demo, banco próprio).
+
+    Devolve (senha, segredo) para o terminal mostrar; None se já existe uma conta mãe."""
+    if any(u.role == "mae" for u in store.list_users()):
+        return None
+    password = secrets.token_urlsafe(12)  # ~16 caracteres
+    secret = new_totp_secret()
+    store.add_user("demo", "Demonstração", "mae", password, totp_secret=secret)
+    return password, secret
+
+
+def _print_demo_account(store: AccountStore) -> None:
+    got = seed_demo_account(store)
+    if got is None:
+        return
+    password, secret = got
+    print("\n=== Acesso da demonstração (só vale para esta demo) ===")
+    print("Usuário: demo")
+    print(f"Senha:   {password}")
+    print(f"2º fator: cadastre no app autenticador o segredo {secret}")
+    print(f"          ou o endereço {otpauth_uri(secret, 'demo')}")
+    print("======================================================\n")
+
+
 if __name__ == "__main__":
     hours = float(sys.argv[1]) if len(sys.argv) > 1 else 8
     s = Storage(settings.db_path)
     seed(s, hours)
     s.close()
     print(f"histórico de demonstração gravado em {settings.db_path}")
+    acc = AccountStore(settings.config_db_path)
+    try:
+        _print_demo_account(acc)
+    finally:
+        acc.close()

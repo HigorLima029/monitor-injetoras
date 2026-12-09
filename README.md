@@ -72,12 +72,13 @@ O painel B&R aceita **um cliente VNC só**. Por isso o Monitor é esse cliente (
 imagem e a repassa para quantas pessoas quiserem assistir, pelo navegador (só com
 login; a antiga porta VNC comum 5901, usada pelo Espelho IHM, não existe mais).
 
-A senha digitada define o papel, como no Espelho:
+O papel vem do **login** (ninguém digita senha VNC no navegador). As senhas VNC do
+cadastro ficam só entre o servidor e o painel:
 
-| Senha | O que a pessoa pode fazer |
+| Senha do painel (cadastro) | Para quê |
 | --- | --- |
-| `VNC_VIEW_PASSWORD` (visualização) | Só assiste |
-| `VNC_CONTROL_PASSWORD` (operação) | Assiste e pode **assumir o controle** |
+| `vnc_view_password` (visualização) | O hub assiste quando ninguém opera |
+| `vnc_control_password` (operação) | O hub troca para ela quando um técnico assume o controle |
 
 Regras de segurança:
 
@@ -218,7 +219,7 @@ Pré-requisitos: Python 3.11+ e Node.js 20+. O PC precisa alcançar o gateway
 git clone <este repositório>
 cd monitor-injetoras
 cp .env.example .env      # ajuste OPCUA_URL e MACHINE_NAME
-./run.sh                  # abre em http://localhost:8000
+./run.sh                  # abre em https://localhost:8000
 ```
 
 Sem gateway por perto? Rode com dados simulados e 8 h de histórico fictício:
@@ -229,7 +230,31 @@ Sem gateway por perto? Rode com dados simulados e 8 h de histórico fictício:
 
 A demo usa um cadastro e um histórico só dela (`data/demo_config.db`,
 `data/demo_machines/`, `data/demo.db`), recriados a cada `--demo`; o cadastro
-real (`data/monitor_config.db`) não é tocado.
+real (`data/monitor_config.db`) não é tocado. Ela cria uma conta mãe `demo` com
+senha e 2º fator aleatórios, mostrados **só no terminal** (valem só para aquela demo).
+
+### HTTPS
+
+O `run.sh` sobe o Monitor só em HTTPS. Na primeira vez ele gera um certificado
+próprio em `data/tls/` (fora do git), válido para `localhost`, `127.0.0.1` e os IPs da
+máquina. O navegador avisa que o certificado não é de uma autoridade: aceite uma vez
+por aparelho. Para gerar de novo (ex.: o IP do servidor mudou):
+
+```bash
+scripts/gerar_certificado.sh --forcar 10.210.0.50
+```
+
+### Link público para apresentação (Cloudflare Tunnel)
+
+```bash
+./run.sh --demo
+cloudflared tunnel --url https://localhost:8000 --no-tls-verify
+```
+
+O túnel fica na mesma máquina, então o Monitor confia no IP real que ele envia
+(`X-Forwarded-For`, só de `127.0.0.1`; ajuste em `FORWARDED_ALLOW_IPS`). Assim o
+bloqueio de login conta as tentativas de quem tenta de verdade, e os registros
+mostram o IP real. Use o link público só com a demo até o servidor definitivo.
 
 ### Desenvolvimento
 
@@ -263,6 +288,32 @@ cd backend && .venv/bin/python -m app.admin criar-mae --usuario higor --nome "Hi
 
 Esqueceu a senha ou perdeu o celular? Use `resetar-senha --usuario LOGIN` ou
 `resetar-2fa --usuario LOGIN` (qualquer perfil; derrubam as sessões abertas).
+Enquanto não houver conta mãe, o `run.sh` mostra esse comando ao subir.
+
+## Acesso e perfis
+
+| Perfil | Vê | Pode |
+| --- | --- | --- |
+| **Conta mãe** (só uma, com 2º fator obrigatório) | Todas as máquinas, com IP e portas | Tudo: clientes, usuários, cadastro de máquinas, registros; autorizar suporte em nome do cliente (com motivo) |
+| **Técnico** | Máquinas de todos os clientes (filtro por cliente) e as em preparação | Testar máquinas; pedir o controle da tela quando o cliente autorizar, confirmando a própria senha |
+| **Cliente** | Só as máquinas do cliente dele, sem IP, portas ou notas | Ver; autorizar o suporte remoto (30 min) e encerrar quando quiser |
+
+- Máquina de outro cliente responde "Máquina não encontrada" (404), nunca "proibido".
+- Sessão expira com 8 h sem uso e dura no máximo 24 h. Depois de 5 senhas erradas,
+  espera de 30 s que dobra a cada erro (até 15 min).
+- Desativar um usuário (ou o cliente dele) derruba as sessões e as telas abertas em até 10 s.
+- Tudo fica nos **registros**: entrar, sair, cadastro, autorizações, quem abriu a tela,
+  assumiu e devolveu o controle.
+- A porta VNC direta para o Espelho IHM não existe mais: a tela ao vivo é só pelo navegador,
+  com login.
+
+### Instalação na fábrica do cliente (RUT / ZeroTier)
+
+1. Firewall do ZeroTier no RUT: só o servidor do Monitor chega nas portas do painel
+   (5900 VNC, 987 CERHost, 48898 ADS, 4840 OPC-UA). Nenhuma outra origem.
+2. Senha VNC única por máquina (as B&R novas já saem da fábrica assim). Máquina sem senha
+   aparece com o aviso "Painel sem senha VNC"; a senha é posta na visita de instalação.
+3. Cadastrar a máquina "em preparação", testar, e só então vincular ao cliente.
 
 ## Configuração (`.env`)
 
@@ -292,6 +343,10 @@ Esqueceu a senha ou perdeu o celular? Use `resetar-senha --usuario LOGIN` ou
 | `SCREEN_IDLE_SECONDS` | `120` | Segundos sem ninguém até a tela ao vivo fechar (e a ponte sair) |
 | `CERHOST_WINEPREFIX` | vazio | Prefixo Wine dedicado ao CERHost (opcional) |
 | `CERHOST_PIDFILE` | `data/cerhost.pids` | Pasta dos pids das pontes (`cerhost_<tela>.pids`; limpa as sobras se o Monitor cair) |
+| `COOKIE_SECURE` | `1` | Cookie de sessão só por HTTPS (desligue só em teste local sem HTTPS) |
+| `SESSION_IDLE_HOURS` / `SESSION_MAX_HOURS` | `8` / `24` | Sessão expira sem uso / validade máxima |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | De onde aceitar o IP real (`X-Forwarded-For`): o túnel ou proxy local |
+| `PORT` | `8000` | Porta do HTTPS (`run.sh`) |
 
 ## API
 
@@ -307,10 +362,17 @@ Esqueceu a senha ou perdeu o celular? Use `resetar-senha --usuario LOGIN` ou
 | `GET /api/machines/{id}/alarms?hours=24` | Alarmes ativos e eventos |
 | `GET /api/machines/{id}/values?tags=A,B` | Valores atuais de tags específicas (usado pelo Painel da máquina) |
 | `GET /api/machines/{id}/tags?q=temp` | Todas as variáveis com valor atual |
-| `GET /api/vnc/status?machine=…&sid=…` | Papel da sessão, quem está operando, tempo restante; na Beckhoff, `bridge: {state, error}` |
-| `POST /api/vnc/control?machine=…` | `{"sid", "action": "take" \| "release"}`: assumir ou liberar o controle |
+| `GET /api/machines/{id}/vnc/status?sid=…` | Papel da sessão, quem está operando, tempo restante, autorização de suporte; na Beckhoff, `bridge: {state, error}` |
+| `POST /api/machines/{id}/vnc/control` | `{"sid", "action": "take" \| "release", "password", "code"}`: assumir (pede a própria senha a cada vez) ou liberar |
+| `POST /api/machines/{id}/support` | Cliente autoriza o suporte (`{"minutes": 30}`); conta mãe só com `{"on_behalf": true, "reason": "…"}` |
+| `DELETE /api/machines/{id}/support` | Encerra a autorização (cliente ou conta mãe); o controle volta na hora |
 | `WS /ws/machines/{id}` | Valores ao vivo a cada leitura (enquanto aberto, a máquina lê no intervalo rápido) |
-| `WS /ws/vnc?machine=…` | Tela do painel (VNC) |
+| `WS /ws/machines/{id}/vnc?sid=…` | Tela do painel (VNC, sem senha: o papel vem do login) |
+| `POST /api/login`, `POST /api/login/code`, `POST /api/logout`, `GET /api/me` | Login (com o código do 2º fator, se houver) e sessão |
+| `POST /api/me/password` | `{"current", "new"}`: trocar a própria senha (os outros navegadores saem) |
+| `GET /api/clients`; `POST/PUT /api/clients[/{id}]` | Clientes (técnico só lista; criar e mudar só a conta mãe) |
+| `GET/POST /api/users`, `PUT /api/users/{id}`, `POST /api/users/{id}/password` | Usuários (só conta mãe; sem senhas nem segredos na resposta) |
+| `GET /api/audit?user_id=&client_id=&machine_id=&since=&until=&limit=` | Registros (só conta mãe) |
 
 Máquina inexistente ou de outro cliente responde 404 em todas as rotas.
 

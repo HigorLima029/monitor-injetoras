@@ -56,6 +56,7 @@ def main(argv: list[str], *, getpass=_getpass.getpass, out=sys.stdout,
                        ("resetar-2fa", "gera um novo segredo do autenticador")):
         s = sub.add_parser(name, help=text)
         s.add_argument("--usuario", required=True)
+    sub.add_parser("tem-mae", help="sai com 0 se já existe conta mãe, 1 se não (usado pelo run.sh)")
     args = parser.parse_args(argv)
 
     own = store is None
@@ -74,6 +75,8 @@ def main(argv: list[str], *, getpass=_getpass.getpass, out=sys.stdout,
 
 
 def _run(args, store: AccountStore, getpass, out, ask) -> int:
+    if args.cmd == "tem-mae":
+        return 0 if any(u.role == "mae" for u in store.list_users()) else 1
     if args.cmd == "criar-mae":
         login = args.usuario.strip().lower()
         if not login:
