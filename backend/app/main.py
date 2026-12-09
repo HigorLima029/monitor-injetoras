@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, authz
+from . import admin_api, auth, authz
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
@@ -79,6 +79,7 @@ app = FastAPI(title="Monitor de Injetoras", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)  # sem docs públicas
 app.add_middleware(auth.AuthMiddleware)
 app.include_router(auth.router)
+app.include_router(admin_api.router)
 
 
 def _fleet() -> Fleet:

@@ -275,7 +275,17 @@ class AccountStore:
             return None
         ok = verify_password(pw, r[7])
         u = _user(r[:7])
-        return u if ok and u.active else None
+        return u if ok and self._can_enter(u) else None
+
+    def _can_enter(self, u: User) -> bool:
+        """Usuário ativo e, se for de cliente, com o cliente ativo (desativar o cliente bloqueia
+        todos os usuários dele; reativar devolve o acesso)."""
+        if not u.active:
+            return False
+        if u.role == "cliente":
+            c = self.get_client(u.client_id) if u.client_id is not None else None
+            return c is not None and c.active
+        return True
 
     # --- sessões ---
     def create_session(self, user_id: int, ip: str, now: float | None = None) -> str:
@@ -302,7 +312,7 @@ class AccountStore:
                 self._conn.execute("DELETE FROM sessions WHERE token_hash=?", (h,))
             return None
         u = self.get_user(r[0])
-        if u is None or not u.active:
+        if u is None or not self._can_enter(u):
             return None
         with self._lock, self._conn:
             self._conn.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, h))
