@@ -62,6 +62,9 @@ async def start_immdata(port: int = 4853):
         "ActTmpBrlZn": [27.0, 29.5, 29.9, 30.2] + [0.0] * 12,
         "SetTmpBrlZnLdev": [10.0] * 4 + [20.0] * 3 + [0.0] + [40.0] * 8,
         "SetTmpBrlZnHdev": [60.0] * 4 + [20.0] * 3 + [0.0] + [40.0] * 8,
+        # alarmes como na SPEED208 em 09/12/2026 (lista fixa, zeros = sem alarme)
+        "AlarmCodeList": [0] * 50,
+        "ActAlarmText": ["0"] * 50,
     }
     nodes = {}
     for name, value in fields.items():

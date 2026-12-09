@@ -11,6 +11,8 @@ IMPORTANTE: somente leitura. Nenhuma escrita OPC-UA (o teste de seguranca cobre 
 """
 from __future__ import annotations
 
+import re
+
 from asyncua import Client, ua
 
 from .sources import close_client
@@ -49,7 +51,39 @@ ZONE_ARRAYS = {
 # Tempos de fase "my*" (fechamento, abertura, resfriamento, extracao): em alguns paineis vem em
 # milissegundos (JM208MK6, software V1.58: fechamento 1220 = 1,22 s), em outros pode vir em segundos.
 PHASE_FIELDS = ["pEm63a.myActTimCool", "pEm63a.myActTimMldCls", "pEm63a.myActTimMldOpn", "pEm63a.myActTimEject"]
-STATUS_FIELDS = ["pEm63m.ActStsMach", "pEm63m.ActStsCyc", "pEm63m.SetCntCyc", "pEm63m.ActDescJob"]
+STATUS_FIELDS = ["pEm63m.ActStsMach", "pEm63m.ActStsCyc", "pEm63m.SetCntCyc", "pEm63m.ActDescJob",
+                 "pEm63m.AlarmCodeList", "pEm63m.ActAlarmText"]  # alarmes: só nos painéis com IMMdata
+# Alarmes ativos do painel B&R (IMMdata.AlarmCodeList): uma tag por código, WarnBr<código>.
+ALARM_PREFIX_BR = "WarnBr"
+# Texto de cada código, como o painel mostra (vem em IMMdata.ActAlarmText: "23 2026-12-09 02:24:33 Molde Fechado").
+BR_ALARM_TEXT: dict[int, str] = {}
+_ALARM_LINE = re.compile(r"^\s*(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?\s*(.*)$")
+
+
+def br_alarm_label(tag: str) -> str | None:
+    """Nome do alarme a partir da tag WarnBr<código>; None se a tag não for desse tipo."""
+    if not tag.startswith(ALARM_PREFIX_BR):
+        return None
+    try:
+        code = int(tag[len(ALARM_PREFIX_BR):])
+    except ValueError:
+        return None
+    text = BR_ALARM_TEXT.get(code)
+    return f"{text} (alarme {code})" if text else f"Alarme B&R {code}"
+
+
+def active_alarms(raw: dict[str, object]) -> set[int]:
+    """Códigos ativos (diferentes de zero) e, de quebra, guarda o texto de cada um."""
+    codes: set[int] = set()
+    for v in raw.get("pEm63m.AlarmCodeList") or []:
+        n = _num(v)
+        if n and n > 0:
+            codes.add(int(n))
+    for line in raw.get("pEm63m.ActAlarmText") or []:
+        m = _ALARM_LINE.match(str(line or ""))
+        if m and m.group(2).strip():
+            BR_ALARM_TEXT[int(m.group(1))] = m.group(2).strip()[:120]
+    return codes
 MAX_ZONES = 5  # o painel do Monitor tem Zona 1..5
 
 
@@ -136,6 +170,7 @@ class Em63Source:
         self._nodes: dict[str, object] = {}
         self._layout = ""                # "em63mapp" ou "immdata"
         self._raw: list[str] = []        # campos brutos para a tela Variaveis
+        self._seen_alarms: set[int] = set()  # códigos de alarme do painel já vistos nesta conexão
 
     async def connect(self) -> None:
         client = Client(self.url, timeout=30, watchdog_intervall=30)
@@ -214,7 +249,8 @@ class Em63Source:
                 raise RuntimeError("Nao achei os dados Euromap 63 no servidor OPC-UA (nem ::EM63Mapp nem "
                                    "Global PV/IMMdata). Nao e um painel B&R Euromap 63?")
         # tags internas + os campos brutos (para a tela Variaveis)
-        return INTERNAL_TAGS + [f"EM63.{f}" for f in self._raw]
+        return (INTERNAL_TAGS + [f"{ALARM_PREFIX_BR}{c}" for c in sorted(self._seen_alarms)]
+                + [f"EM63.{f}" for f in self._raw])
 
     def _node(self, field: str):
         node = self._nodes.get(field)
@@ -251,6 +287,12 @@ class Em63Source:
         raw = await self._read_fields(fields)
         internal = translate(raw)
         out: dict[str, object] = {}
+        if "pEm63m.AlarmCodeList" in raw:
+            # Todos os códigos já vistos, pedidos ou não: um alarme novo também chega ao coletor.
+            active = active_alarms(raw)
+            self._seen_alarms |= active
+            for code in self._seen_alarms:
+                out[f"{ALARM_PREFIX_BR}{code}"] = 1.0 if code in active else 0.0
         for t in tags:
             if t.startswith("EM63."):
                 v = raw.get(t[5:])

@@ -361,3 +361,23 @@ def test_voz_em_streaming_reserva_antes_do_primeiro_pedaco(api, monkeypatch):
     settings.ia_tts = "edge"
     tts._cache.clear()
     assert client.get("/api/assistant/speak", params={"t": "outra"}).status_code == 503
+
+
+def test_groq_tool_use_failed_tenta_de_novo(api):
+    client, fake, _ = api
+    falhas = {"n": 0}
+    original = fake.__call__
+
+    def flaky(request):
+        if falhas["n"] < 2:
+            falhas["n"] += 1
+            return httpx.Response(400, json={"error": {"code": "tool_use_failed", "message": "Failed to call a function"}})
+        return original(request)
+    main.app.state.assistant_transport = httpx.MockTransport(flaky)
+    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Quanto produziu?"}]})
+    assert r.status_code == 200, r.text and falhas["n"] == 2
+    assert "8 h" in r.json()["reply"]
+
+    falhas["n"] = -10  # falha sempre: desiste com mensagem clara
+    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Quanto produziu?"}]})
+    assert r.status_code == 503 and "Pergunte de novo" in r.json()["detail"]
