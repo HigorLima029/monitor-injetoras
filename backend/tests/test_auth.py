@@ -40,7 +40,7 @@ def login(client, username, password):
 
 def test_rotas_exigem_login(client):
     for path in ("/api/machines", "/api/machines/1/info", "/api/machines/1/live", "/api/me",
-                 "/api/vnc/status?machine=1"):
+                 "/api/machines/1/vnc/status"):
         r = client.get(path)
         assert r.status_code == 401, path
         assert r.json()["detail"] == "Faça login."
@@ -280,7 +280,7 @@ def test_origin_de_outro_site_bloqueado(client):
 
 
 def test_ws_sem_login_fecha_4401(client):
-    for path in ("/ws/machines/1", "/ws/vnc?machine=1"):
+    for path in ("/ws/machines/1", "/ws/machines/1/vnc"):
         with client.websocket_connect(path) as ws:
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_text()

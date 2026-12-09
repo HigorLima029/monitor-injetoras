@@ -403,7 +403,8 @@ def test_sem_porta_vnc_comum(tmp_path):
                                                        vnc_view_password="v")])
         try:
             await fleet.start()
-            assert (await fleet.open_screen(a))._tcp_server is None
+            hub = await fleet.open_screen(a)
+            assert not hasattr(hub, "start_tcp") and not hasattr(hub, "_tcp_server")  # só pelo login
         finally:
             await fleet.stop()
             store.close()

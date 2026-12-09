@@ -64,7 +64,6 @@ class Settings:
     vnc_control_password: str = os.getenv("VNC_CONTROL_PASSWORD", "")
     # segundos sem mexer ate o operador perder o controle
     vnc_control_timeout: float = float(os.getenv("VNC_CONTROL_TIMEOUT", "300"))
-    vnc_audit_path: str | None = _path(os.getenv("VNC_AUDIT_PATH", "data/vnc_audit.log"))
     # Cadastro de maquinas (SQLite) e historico/cache de tags por maquina
     config_db_path: str = _path(os.getenv("CONFIG_DB_PATH", "data/monitor_config.db"))
     machines_dir: str = _path(os.getenv("MACHINES_DIR", "data/machines"))

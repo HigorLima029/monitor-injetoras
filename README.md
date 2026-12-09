@@ -83,16 +83,23 @@ Regras de segurança:
 
 - **Enquanto ninguém opera, o hub fica ligado ao painel com a senha de
   visualização**: o próprio painel recusa qualquer toque.
-- **Um operador por vez.** No navegador, o operador clica em *Assumir controle* e
-  confirma. O hub reconecta no painel com a senha de operação (a tela congela 1 a 2 s)
-  e só então repassa cliques e teclas, e **só dessa pessoa**. Num cliente VNC comum,
-  o primeiro toque de quem entrou com a senha de operação assume o controle.
+- **Papel pelo login.** O navegador não digita senha VNC: o cliente (ou "ver como o
+  cliente") só assiste; conta mãe e técnico podem pedir o controle.
+- **Controle só com autorização.** Em máquina de cliente, o técnico só assume depois que o
+  cliente clicar em *Autorizar suporte* (30 min). A conta mãe pode autorizar em nome do
+  cliente, com motivo (fica destacado no registro e o cliente vê). Máquina em preparação
+  (sem cliente) não precisa. Quando a autorização vence ou o cliente encerra, o controle
+  volta para visualização em até 5 s.
+- **Um operador por vez, com senha a cada vez.** O técnico clica em *Assumir controle* e
+  confirma com a própria senha do Monitor (e o código, se usar 2º fator). O hub reconecta no
+  painel com a senha de operação (a tela congela 1 a 2 s) e só então repassa cliques e
+  teclas, e **só dessa pessoa**.
 - Teclas e cliques de quem só assiste são descartados no servidor. A área de
   transferência nunca vai para o painel.
 - **O controle volta sozinho** para visualização depois de `VNC_CONTROL_TIMEOUT`
   segundos sem uso (padrão 300), ou quando o operador libera ou fecha a página.
-- Entradas, saídas e trocas de controle ficam em `VNC_AUDIT_PATH`
-  (`data/vnc_audit.log`).
+- Entradas, saídas, autorizações e trocas de controle ficam nos **registros** (auditoria),
+  com quem fez e quando.
 - As senhas ficam só no servidor (cadastro da máquina, em `data/monitor_config.db`);
   o navegador nunca as recebe. Sem a senha de visualização, a Tela ao vivo fica desligada.
 - Quando ninguém está assistindo, o hub solta o painel depois de alguns segundos.
@@ -279,7 +286,6 @@ Esqueceu a senha ou perdeu o celular? Use `resetar-senha --usuario LOGIN` ou
 | `CONFIG_DB_PATH` | `data/monitor_config.db` | Cadastro de máquinas (SQLite) |
 | `MACHINES_DIR` | `data/machines` | Histórico e cache de tags de cada máquina |
 | `ADS_LOCAL_NET_ID` | vazio | AMS Net ID deste servidor (máquinas `ads`) |
-| `VNC_AUDIT_PATH` | `data/vnc_audit.log` | Registro de quem entrou e operou |
 | `CERHOST_EXE` | vazio | Caminho do `CERHOST.exe` (tela da Beckhoff; vazio = desligada) |
 | `CERHOST_DISPLAY` | `99` | Primeira tela virtual (Xvfb) das pontes CERHost (uma por tela aberta) |
 | `CERHOST_MAX_SCREENS` | `2` | Telas da Beckhoff abertas ao mesmo tempo |

@@ -3,9 +3,10 @@
 O painel B&R aceita um so cliente VNC. Aqui o Monitor e esse cliente: guarda a imagem da tela em
 memoria e a reenvia para quantas pessoas quiserem assistir (navegador ou Espelho IHM).
 
-Papeis pela senha, como no Espelho:
-  * senha de VISUALIZACAO (VNC_VIEW_PASSWORD) -> so assiste;
-  * senha de OPERACAO (VNC_CONTROL_PASSWORD)  -> pode assumir o controle.
+Papel pelo LOGIN do Monitor (a rota decide e passa para `serve`); o navegador nao digita senha VNC:
+  * "view"    -> so assiste (cliente, ou "ver como o cliente");
+  * "control" -> pode assumir o controle (conta mae e tecnico), se a rota liberar.
+As senhas VNC do cadastro ficam so entre o hub e o painel.
 
 Seguranca em duas camadas:
   1. Enquanto ninguem opera, o hub fica ligado ao painel com a senha de VISUALIZACAO: o proprio
@@ -24,7 +25,7 @@ import struct
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from typing import Callable
 
 from .vnc_des import vnc_response
 
@@ -160,8 +161,10 @@ class Session:
     transport: object
     sid: str
     peer: str
-    auto_take: bool = False  # cliente VNC comum: a senha de operacao ja opera (como no Espelho)
-    role: str | None = None
+    role: str  # "view" | "control" (do login)
+    label: str  # como a pessoa aparece no registro e no status ("Maria (técnico)")
+    owner: int | None = None  # id do usuário do Monitor dono desta sessão
+    ready: bool = False  # passou do handshake
     pairs: list[tuple[int, int]] | None = None
     supports_resize: bool = False
     pending: bool = False
@@ -174,6 +177,7 @@ class Session:
     dropped: int = 0
 
     async def handshake(self) -> None:
+        """Sem senha VNC (tipo 1): quem chega aqui ja passou pelo login."""
         t = self.transport
         await t.write(b"RFB 003.008\n")
         ver = await t.read(12)
@@ -182,31 +186,23 @@ class Session:
         version = (int(ver[4:7]), int(ver[8:11]))
         v38 = version >= (3, 8)
         if version < (3, 7):
-            await t.write(struct.pack(">I", 2))
+            await t.write(struct.pack(">I", 1))
         else:
-            await t.write(b"\x01\x02")  # so "senha VNC"
-            if (await t.read(1)) != b"\x02":
+            await t.write(b"\x01\x01")  # so "sem senha"
+            if (await t.read(1)) != b"\x01":
                 raise VncError("cliente escolheu um tipo de seguranca nao suportado")
-        challenge = os.urandom(16)
-        await t.write(challenge)
-        answer = await t.read(16)
         hub = self.hub
-        if hub.control_password and answer == vnc_response(hub.control_password, challenge):
-            self.role = "control"
-        elif hub.view_password and answer == vnc_response(hub.view_password, challenge):
-            self.role = "view"
-        else:
-            hub.audit(f"senha recusada para {self.peer}")
-            await self._fail("Senha incorreta.", v38)
-            raise VncError("senha incorreta")
         if not await hub.wait_ready(hub.connect_timeout):
-            await self._fail(f"Painel VNC sem resposta ({hub.error or 'conectando'}).", v38)
+            if v38:
+                await self._fail(f"Painel VNC sem resposta ({hub.error or 'conectando'}).", v38)
             raise VncError("painel sem resposta")
-        await t.write(struct.pack(">I", 0))
+        if v38:
+            await t.write(struct.pack(">I", 0))
         await t.read(1)  # ClientInit (compartilhado ou nao: o hub e sempre compartilhado)
         fb = hub.fb
         name = hub.name.encode("utf-8")
         await t.write(struct.pack(">HH", fb.width, fb.height) + PIXEL_FORMAT + struct.pack(">I", len(name)) + name)
+        self.ready = True
 
     async def _fail(self, reason: str, v38: bool) -> None:
         msg = struct.pack(">I", 1)
@@ -296,7 +292,8 @@ class VncHub:
     retry_delay = 3.0  # espera entre tentativas de ligar no painel (os testes encurtam)
 
     def __init__(self, host: str, port: int, view_password: str, control_password: str = "",
-                 control_timeout: float = 300, name: str = "Painel", audit_path: str | None = None,
+                 control_timeout: float = 300, name: str = "Painel",
+                 audit_sink: Callable[[str], None] | None = None,
                  idle_grace: float = 20, connect_timeout: float = 12, min_interval: float = 0.1,
                  port_provider=None, audit_label: str | None = None) -> None:
         self.host, self.port = host, port
@@ -306,7 +303,10 @@ class VncHub:
         # O provedor e consultado a cada tentativa; None = tela ainda nao pronta (tenta de novo).
         self.port_provider = port_provider
         self.view_password, self.control_password = view_password, control_password
-        self.control_timeout, self.name, self.audit_path = control_timeout, name, audit_path
+        self.control_timeout, self.name = control_timeout, name
+        # registro do que o hub faz sozinho (tempo esgotado, operador caiu...): a frota grava na
+        # auditoria. O que a pessoa faz pela rota (entrar, assumir) a rota registra com o usuário.
+        self.audit_sink = audit_sink
         self.idle_grace, self.connect_timeout, self.min_interval = idle_grace, connect_timeout, min_interval
         self.sessions: dict[str, Session] = {}
         self.fb: Framebuffer | None = None
@@ -320,10 +320,7 @@ class VncHub:
         self._stop_task: asyncio.Task | None = None
         self._watch_task: asyncio.Task | None = None
         self._writer: asyncio.StreamWriter | None = None
-        self._tcp_server: asyncio.base_events.Server | None = None
         self._closed = False
-        self.tcp_port = 0
-        self.tcp_auto_take = True
 
     @property
     def ready(self) -> bool:
@@ -337,30 +334,32 @@ class VncHub:
         return self.port_provider() if self.port_provider is not None else self.port
 
     # ---------------- registro
-    def audit(self, text: str) -> None:
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    def audit(self, text: str, quiet: bool = False) -> None:
+        """Guarda no status (`events`) e, se nao for `quiet`, manda para o registro (`audit_sink`)."""
         self.events.append({"time": time.time(), "text": text})
         where = self.audit_label or f"{self.host}:{self.port}"
-        machine = f"[{self.name} {where}]"  # o registro e um so para todas as maquinas
-        log.info("VNC %s %s", machine, text)
-        if self.audit_path:
+        line = f"[{self.name} {where}] {text}"  # o registro e um so para todas as maquinas
+        log.info("VNC %s", line)
+        if self.audit_sink is not None and not quiet:
             try:
-                Path(self.audit_path).parent.mkdir(parents=True, exist_ok=True)
-                with open(self.audit_path, "a", encoding="utf-8") as fh:
-                    fh.write(f"{stamp} {machine} {text}\n")
-            except OSError as exc:
+                self.audit_sink(line)
+            except Exception as exc:  # o registro nunca derruba a tela
                 log.warning("VNC: nao consegui gravar o registro (%s)", exc)
 
     # ---------------- espectadores
-    async def serve(self, transport, sid: str, peer: str, auto_take: bool = False) -> None:
+    async def serve(self, transport, sid: str, peer: str, role: str, label: str,
+                    owner: int | None = None) -> None:
+        """Uma pessoa vendo a tela. `role` ("view"/"control") e `label` vem do login (a rota)."""
+        if role not in ("view", "control"):
+            raise ValueError("papel invalido")
         if sid in self.sessions:
             sid = f"{sid}-{os.urandom(3).hex()}"
-        s = Session(self, transport, sid, peer, auto_take)
+        s = Session(self, transport, sid, peer, role, label, owner)
         self.sessions[sid] = s
         self._wake_panel()
         try:
             await s.handshake()
-            self.audit(f"{peer} entrou ({'operacao' if s.role == 'control' else 'visualizacao'})")
+            self.audit(f"{label} entrou ({'operacao' if role == 'control' else 'visualizacao'})", quiet=True)
             tasks = [asyncio.create_task(s.read_loop()), asyncio.create_task(s.send_loop())]
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -375,8 +374,8 @@ class VncHub:
             log.info("VNC %s: %s", peer, exc)
         finally:
             self.sessions.pop(sid, None)
-            if s.role:
-                self.audit(f"{peer} saiu")
+            if s.ready:
+                self.audit(f"{label} saiu", quiet=True)
             if self.controller is s:
                 await self.release(s, "operador desconectou")
             await transport.close()
@@ -414,33 +413,34 @@ class VncHub:
             return False
 
     # ---------------- controle
-    async def take(self, sid: str) -> tuple[bool, str]:
+    async def take(self, sid: str, quiet: bool = False) -> tuple[bool, str]:
+        """So o mecanismo: quem pode (perfil, autorizacao do cliente, senha) a rota ja decidiu."""
         s = self.sessions.get(sid)
-        if s is None or s.role is None:
+        if s is None or not s.ready:
             return False, "Sessao nao encontrada. Recarregue a Tela ao vivo."
         if s.role != "control":
-            return False, "Esta sessao entrou com a senha de visualizacao."
+            return False, "Cliente só visualiza a tela."
         if not self.control_password:
-            return False, "Operacao desligada (VNC_CONTROL_PASSWORD vazio)."
+            return False, "Operação desligada: o cadastro da máquina não tem a senha de operação do painel."
         if self.controller is s:
             return True, "Voce ja esta operando."
         if self.controller is not None:
-            return False, f"Em uso por outro operador ({self.controller.peer})."
+            return False, f"Em uso por outro operador ({self.controller.label})."
         self.controller = s
         s.last_input = time.monotonic()
         s.control_since = time.time()
-        self.audit(f"{s.peer} assumiu o controle")
+        self.audit(f"{s.label} assumiu o controle", quiet=quiet)
         await self._switch_mode("control")
         return True, "Controle assumido."
 
-    async def release(self, s: Session | str, reason: str = "liberado") -> bool:
+    async def release(self, s: Session | str, reason: str = "liberado", quiet: bool = False) -> bool:
         if isinstance(s, str):
             s = self.sessions.get(s)
         if s is None or self.controller is not s:
             return False
         self.controller = None
         s.control_since = None
-        self.audit(f"{s.peer} deixou o controle ({reason})")
+        self.audit(f"{s.label} deixou o controle ({reason})", quiet=quiet)
         await self._switch_mode("view")
         return True
 
@@ -449,9 +449,7 @@ class VncHub:
             self._writer.write(msg)
             s.last_input = time.monotonic()
             return
-        s.dropped += 1
-        if s.auto_take and s.role == "control" and self.controller is None and self.control_password:
-            asyncio.create_task(self.take(s.sid))  # cliente VNC comum: o primeiro toque assume
+        s.dropped += 1  # so quem assumiu o controle (pela rota, com senha) mexe no painel
 
     async def _watch(self) -> None:
         while True:
@@ -465,7 +463,7 @@ class VncHub:
         c = self.controller
         out = {
             "panel": {"state": self.state, "mode": self.mode, "error": self.error},
-            "viewers": sum(1 for x in self.sessions.values() if x.role),
+            "viewers": sum(1 for x in self.sessions.values() if x.ready),
             "role": s.role if s else None,
             "control_available": bool(self.control_password),
             "timeout": self.control_timeout,
@@ -475,6 +473,7 @@ class VncHub:
             out["controller"] = {
                 "me": c is s,
                 "peer": c.peer,
+                "label": c.label,
                 "since": c.control_since,
                 "seconds_left": max(0, int(self.control_timeout - (time.monotonic() - c.last_input))),
             }
@@ -528,7 +527,7 @@ class VncHub:
                 if mode == "control" and isinstance(exc, VncError):
                     self.mode = "view"  # senha de operacao recusada: volta para so visualizacao
                     if self.controller is not None:
-                        self.audit(f"painel recusou a senha de operacao; {self.controller.peer} perdeu o controle")
+                        self.audit(f"painel recusou a senha de operacao; {self.controller.label} perdeu o controle")
                         self.controller = None
                     continue
                 await asyncio.sleep(self.retry_delay)
@@ -612,7 +611,7 @@ class VncHub:
                         raise VncError(f"o painel mandou um formato de imagem inesperado ({enc})")
                 if changed:
                     for s in self.sessions.values():
-                        if s.role:
+                        if s.ready:
                             s.mark(changed)
                 await asyncio.sleep(max(0.0, self.min_interval - (time.monotonic() - started)))
                 writer.write(b"\x03\x01" + struct.pack(">HHHH", 0, 0, self.fb.width, self.fb.height))
@@ -628,26 +627,8 @@ class VncHub:
             else:
                 raise VncError(f"mensagem desconhecida do painel: tipo {kind}")
 
-    # ---------------- porta VNC comum (Espelho IHM)
-    async def start_tcp(self, bind: str, port: int, auto_take: bool = True) -> None:
-        """Porta VNC comum. auto_take=False: a senha de operacao so assiste (o primeiro toque nao assume)."""
-        self.tcp_auto_take = auto_take
-
-        async def handle(reader, writer):
-            peer = writer.get_extra_info("peername")
-            label = f"{peer[0]} (VNC)" if peer else "VNC"
-            await self.serve(StreamTransport(reader, writer), f"tcp-{os.urandom(6).hex()}", label,
-                             auto_take=self.tcp_auto_take)
-
-        self._tcp_server = await asyncio.start_server(handle, bind, port)
-        self.tcp_port = self._tcp_server.sockets[0].getsockname()[1]
-        log.info("VNC: hub aceitando clientes VNC em %s:%s%s", bind, self.tcp_port,
-                 "" if auto_take else " (so visualizacao)")
-
     async def close(self, reason: str | None = None) -> None:
         self._closed = True
-        if self._tcp_server:
-            self._tcp_server.close()
         for s in list(self.sessions.values()):
             await s.transport.close(reason)
         for task in (self._watch_task, self._stop_task):

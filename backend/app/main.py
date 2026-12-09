@@ -11,14 +11,14 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import auth, authz
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
 from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settings
-from .manager import Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
+from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, alarm_label, humanize
 
@@ -290,6 +290,7 @@ def info(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.cu
         "zones": [{"label": z[0], "actual": z[1], "setpoint": z[2], "min": z[3], "max": z[4]}
                   for z in _zones(m, rt.collector)],
         "machine": _machine_view(user, m, as_client=as_client),
+        "support": _support(m),
     }
     if not as_client:
         out["opcua_url"] = f"ads://{m.host}" if m.kind == "ads" else m.opcua_url
@@ -480,21 +481,30 @@ async def _ws_live(socket: WebSocket, user: User, id: int, as_client: bool = Fal
         rt.leave()
 
 
-@app.websocket("/ws/vnc")
-async def ws_vnc(socket: WebSocket, machine: int = Query(...), sid: str = Query("", max_length=64)):
-    """Tela ao vivo pelo hub VNC: a senha digitada define se a pessoa so assiste ou pode operar."""
+@app.websocket("/ws/machines/{id}/vnc")
+async def ws_vnc(socket: WebSocket, id: int, sid: str = Query("", max_length=64),
+                 as_: str = Query("", alias="as")):
+    """Tela ao vivo pelo hub VNC. O papel vem do login: cliente (ou "ver como o cliente") só
+    assiste; conta mãe e técnico podem pedir o controle pela rota /vnc/control."""
     user = await auth.ws_user(socket)
     if user is None:
         return
     token = socket.state.session_token
     auth.track(app, token, socket)
     try:
-        await _ws_vnc(socket, user, machine, sid)
+        await _ws_vnc(socket, user, id, sid, as_ == "cliente")
     finally:
         auth.untrack(app, token, socket)
 
 
-async def _ws_vnc(socket: WebSocket, user: User, machine_id: int, sid: str):
+PERFIS = {"mae": "conta mãe", "tecnico": "técnico", "cliente": "cliente"}
+
+
+def _screen_label(user: User) -> str:
+    return f"{user.name} ({PERFIS.get(user.role, user.role)})"
+
+
+async def _ws_vnc(socket: WebSocket, user: User, machine_id: int, sid: str, as_client: bool):
     offered = socket.headers.get("sec-websocket-protocol", "")
     await socket.accept(subprotocol="binary" if "binary" in offered else None)
     rt = _ws_runtime(user, machine_id)
@@ -515,16 +525,23 @@ async def _ws_vnc(socket: WebSocket, user: User, machine_id: int, sid: str):
     if hub is None:
         await socket.close(code=1008, reason="Tela ao vivo desligada para esta máquina")
         return
+    role = "control" if authz.sees_connection(user) and not as_client else "view"
     peer = socket.client.host if socket.client else "navegador"
+    m = rt.machine
+    acc = fleet.accounts
+    acc.log("tela_abriu", user, machine_id=m.id, client_id=m.client_id, ip=peer,
+            detail="visualização" if role == "view" else "pode pedir o controle")
     rt.enter()
     try:
-        await hub.serve(WebSocketTransport(socket), sid or f"ws-{id(socket):x}", peer)
+        await hub.serve(WebSocketTransport(socket), sid or f"ws-{id(socket):x}", peer, role,
+                        _screen_label(user), owner=user.id)
     except Exception:
         # a sessão nem chegou a funcionar: sem ninguém mais, a tela não segura a vaga
-        logging.getLogger(__name__).exception("falha na tela ao vivo de %s", rt.machine.name)
+        logging.getLogger(__name__).exception("falha na tela ao vivo de %s", m.name)
         await fleet.screen_failed(machine_id, hub)
     finally:
         rt.leave()
+        acc.log("tela_saiu", user, machine_id=m.id, client_id=m.client_id, ip=peer)
 
 
 def _close_reason(text: str) -> str:
@@ -534,8 +551,10 @@ def _close_reason(text: str) -> str:
 
 
 class VncControl(BaseModel):
-    sid: str
+    sid: str = Field(max_length=80)
     action: str  # "take" | "release"
+    password: str | None = Field(None, max_length=200)
+    code: str | None = Field(None, max_length=10)
 
 
 def _screen_rt(user: User, machine_id: int) -> MachineRuntime:
@@ -546,8 +565,15 @@ def _screen_rt(user: User, machine_id: int) -> MachineRuntime:
     return rt
 
 
+def _my_session(rt: MachineRuntime, user: User, sid: str):
+    """Só a própria sessão de tela conta (o sid é um nome; outra pessoa não usa o de alguém)."""
+    hub = rt.hub
+    s = hub.sessions.get(sid) if hub is not None and sid else None
+    return s if s is not None and s.owner == user.id else None
+
+
 def _closed_screen_status(rt: MachineRuntime) -> dict:
-    """Status de uma tela que ninguém abriu (ou que fechou por falta de uso): o hub sobe no /ws/vnc."""
+    """Status de uma tela que ninguém abriu (ou que fechou por falta de uso): o hub sobe no WS."""
     m = rt.machine
     out = {"open": False, "panel": {"state": "idle", "mode": "view", "error": None}, "viewers": 0,
            "role": None, "control_available": m.kind == "ads" or bool(m.vnc_control_password),
@@ -557,36 +583,132 @@ def _closed_screen_status(rt: MachineRuntime) -> dict:
     return out
 
 
-@app.get("/api/vnc/status")
-def vnc_status(machine: int = Query(...), sid: str = Query("", max_length=64),
-               as_: str = Query("", alias="as"), user: User = Depends(auth.current_user)):
-    rt = _screen_rt(user, machine)
+def _support(m: Machine) -> dict:
+    """Autorização de suporte da máquina, como o cliente e o técnico a veem."""
+    g = _fleet().accounts.active_grant(m.id) if m.client_id is not None else None
+    if g is None:
+        return {"active": False, "needed": m.client_id is not None}
+    return {"active": True, "needed": True, "expires": g.expires, "by_name": g.by_name,
+            "on_behalf": g.on_behalf, "reason": g.reason}
+
+
+@app.get("/api/machines/{id}/vnc/status")
+def vnc_status(id: int, sid: str = Query("", max_length=80), as_: str = Query("", alias="as"),
+               user: User = Depends(auth.current_user)):
+    rt = _screen_rt(user, id)
+    hide = _hide(user, as_)
     if rt.hub is None:
-        return authz.vnc_status(_closed_screen_status(rt), _hide(user, as_))
-    out = {"open": True, **rt.hub.status(sid)}
-    if rt.bridge is not None:  # Beckhoff: estado da ponte CERHost (o que falta, se conectou)
-        out["bridge"] = {"state": rt.bridge.state, "error": rt.bridge.error}
-    return authz.vnc_status(out, _hide(user, as_))
+        out = _closed_screen_status(rt)
+    else:
+        mine = _my_session(rt, user, sid)
+        out = {"open": True, **rt.hub.status(mine.sid if mine else None)}
+        if rt.bridge is not None:  # Beckhoff: estado da ponte CERHost (o que falta, se conectou)
+            out["bridge"] = {"state": rt.bridge.state, "error": rt.bridge.error}
+    out = authz.vnc_status(out, hide)
+    out["support"] = _support(rt.machine)
+    return out
 
 
-@app.post("/api/vnc/control")
-async def vnc_control(body: VncControl, machine: int = Query(...), user: User = Depends(auth.current_user)):
-    rt = _screen_rt(user, machine)
+@app.post("/api/machines/{id}/vnc/control")
+async def vnc_control(id: int, body: VncControl, request: Request, user: User = Depends(auth.current_user)):
+    rt = _screen_rt(user, id)
+    m = rt.machine
+    acc = _fleet().accounts
     if body.action == "take":
-        problem = authz.control_problem(user, rt.machine, _fleet().accounts.active_grant(rt.machine.id))
+        problem = authz.control_problem(user, m, acc.active_grant(m.id) if m.client_id is not None else None)
         if problem:
             raise HTTPException(403, problem)
-        hub = rt.hub
-        if hub is None:
+        mine = _my_session(rt, user, body.sid)
+        if mine is None:
             raise HTTPException(409, "A tela ao vivo não está aberta. Recarregue a Tela ao vivo.")
-        ok, msg = await hub.take(body.sid)
+        _confirm_identity(request, acc, user, m, body.password, body.code)
+        ok, msg = await rt.hub.take(mine.sid, quiet=True)
         if not ok:
-            raise HTTPException(403 if "visualizacao" in msg or "desligada" in msg else 409, msg)
+            raise HTTPException(409, msg)
+        acc.log("controle_assumido", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request))
         return {"ok": True, "message": msg}
     if body.action == "release":
-        hub = rt.hub
-        return {"ok": hub is not None and await hub.release(body.sid, "liberado pelo operador")}
+        mine = _my_session(rt, user, body.sid)
+        ok = mine is not None and await rt.hub.release(mine, "liberado pelo operador", quiet=True)
+        if ok:
+            acc.log("controle_liberado", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request))
+        return {"ok": ok}
     raise HTTPException(400, "acao invalida")
+
+
+SENHA_OU_CODIGO = "Senha ou código incorretos."
+
+
+def _confirm_identity(request: Request, acc, user: User, m: Machine, password: str | None,
+                      code: str | None) -> None:
+    """Cada tomada de controle pede a própria senha (e o código, se tiver 2º fator), com o mesmo
+    limite de tentativas do login."""
+    st = auth.state(request.app)
+    ip = auth._ip(request)
+    wait = st.limiter.reserve(user.username, ip)
+    if wait > 0:
+        raise HTTPException(429, f"Muitas tentativas. Tente de novo em {max(1, int(wait + 0.999))} s.")
+    ok = acc.check_password(user.username, password or "") is not None
+    if ok and user.has_totp:
+        secret = acc.totp_secret(user.id)
+        ok = bool(secret) and st.totp.check(user.id, secret, code or "")
+    if not ok:
+        acc.log("controle_recusado", user, machine_id=m.id, client_id=m.client_id, ip=ip,
+                detail="confirmação de identidade falhou")
+        raise HTTPException(401, SENHA_OU_CODIGO)
+    st.limiter.release(user.username, ip)
+
+
+class SupportIn(BaseModel):
+    minutes: int = Field(30, ge=1, le=480)
+    on_behalf: bool = False
+    reason: str = Field("", max_length=300)
+
+
+@app.post("/api/machines/{id}/support")
+async def grant_support(id: int, body: SupportIn, request: Request, user: User = Depends(auth.current_user)):
+    """O cliente autoriza o suporte remoto na máquina dele (padrão 30 min). A conta mãe só pode
+    autorizar em nome do cliente, com motivo (fica destacado no registro e visível ao cliente)."""
+    m = _machine_or_404(user, id)
+    if m.client_id is None:
+        raise HTTPException(409, "Máquina em preparação: não precisa de autorização.")
+    if user.role == "cliente":
+        on_behalf, reason = False, ""
+    elif user.role == "mae" and body.on_behalf:
+        on_behalf, reason = True, body.reason.strip()
+        if not reason:
+            raise HTTPException(422, "Informe o motivo para autorizar em nome do cliente.")
+    else:
+        raise HTTPException(403, "Só o cliente autoriza o suporte. A conta mãe pode autorizar em "
+                                 "nome dele, com motivo.")
+    acc = _fleet().accounts
+    try:
+        g = acc.grant_support(m.id, user, minutes=body.minutes, on_behalf=on_behalf, reason=reason)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if on_behalf:
+        acc.log("suporte_autorizado_em_nome", user, machine_id=m.id, client_id=m.client_id,
+                ip=auth._ip(request), detail=f"{body.minutes} min; motivo: {reason}", highlight=True)
+    else:
+        acc.log("suporte_autorizado", user, machine_id=m.id, client_id=m.client_id,
+                ip=auth._ip(request), detail=f"{body.minutes} min")
+    return {"support": _support(m), "expires": g.expires}
+
+
+@app.delete("/api/machines/{id}/support")
+async def end_support(id: int, request: Request, user: User = Depends(auth.current_user)):
+    m = _machine_or_404(user, id)
+    if user.role not in ("cliente", "mae"):
+        raise HTTPException(403, "Só o cliente (ou a conta mãe) encerra a autorização.")
+    acc = _fleet().accounts
+    ended = acc.end_support(m.id, user)
+    if ended:
+        acc.log("suporte_encerrado", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request))
+    # quem estava no controle volta para visualização na hora (o vigia da frota é a garantia)
+    rt = _fleet().runtime(m.id)
+    if rt is not None and rt.hub is not None and rt.hub.controller is not None:
+        await rt.hub.release(rt.hub.controller, SUPPORT_ENDED)
+    return {"ok": ended, "support": _support(m)}
 
 
 dist = Path(settings.frontend_dist)

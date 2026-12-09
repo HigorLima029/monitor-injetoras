@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 
 PROBE_TIMEOUT = 3.0
 CLOSE_TIMEOUT = 5.0  # maior que o limite do disconnect() das fontes OPC-UA (4 s)
+SUPPORT_ENDED = "autorização do cliente encerrada"
 TICK_INTERVAL = 1.0  # o laço da frota confere o intervalo de leitura de cada máquina
 REOPEN_REASON = "máquina reconfigurada"
 REMOVE_REASON = "máquina removida"
@@ -185,6 +186,10 @@ class Fleet:
                     rt.tick()
                 except Exception:
                     log.exception("falha ao ajustar o intervalo de %s", rt.machine.name)
+            try:
+                await self.enforce_support()
+            except Exception:
+                log.exception("falha ao conferir as autorizações de suporte")
             # fechar uma ponte pode levar segundos: em segundo plano, sem atrasar os intervalos
             if self._idle_task is None or self._idle_task.done():
                 self._idle_task = asyncio.create_task(self.close_idle_screens(),
@@ -332,7 +337,7 @@ class Fleet:
         houver, tenta de novo a cada 3 s, como faz com um painel VNC fora do ar.
         """
         s = self.settings
-        common = dict(control_timeout=s.vnc_control_timeout, name=m.name, audit_path=s.vnc_audit_path)
+        common = dict(control_timeout=s.vnc_control_timeout, name=m.name, audit_sink=self._audit_sink(m.id))
         if m.kind == "ads":
             if bridge is None:
                 return None
@@ -343,6 +348,31 @@ class Fleet:
         if not self._wants_screen(m):
             return None
         return VncHub(m.host, m.vnc_port, m.vnc_view_password, m.vnc_control_password, **common)
+
+    def _audit_sink(self, machine_id: int):
+        """O que o hub faz sozinho (tempo esgotado, operador caiu, autorização encerrada) vai para
+        a auditoria da máquina, com o cliente atual dela (para o filtro por cliente)."""
+        def sink(line: str) -> None:
+            acc = self.accounts
+            if acc is None:
+                return
+            rt = self._runtimes.get(machine_id)
+            acc.log("tela", None, machine_id=machine_id,
+                    client_id=rt.machine.client_id if rt else None, detail=line)
+        return sink
+
+    async def enforce_support(self) -> None:
+        """Técnico no controle de máquina de cliente sem autorização ativa (venceu ou o cliente
+        encerrou): volta para visualização. Máquina em preparação (sem cliente) não precisa."""
+        acc = self.accounts
+        if acc is None:
+            return
+        for rt in list(self._runtimes.values()):
+            hub = rt.hub
+            if hub is None or hub.controller is None or rt.machine.client_id is None:
+                continue
+            if acc.active_grant(rt.machine.id) is None:
+                await hub.release(hub.controller, SUPPORT_ENDED)
 
     def _start_bridge(self, bridge) -> asyncio.Task:
         """A subida da ponte pode levar dezenas de segundos: roda em segundo plano."""

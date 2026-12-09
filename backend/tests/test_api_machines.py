@@ -275,14 +275,14 @@ def test_status_mostra_falta_de_ferramenta(tmp_path, client_as):
         client = client_as("mae")
         info = client.get(f"/api/machines/{m}/info").json()
         assert info["vnc"] is True and info["vnc_control"] is True
-        st = client.get("/api/vnc/status", params={"machine": m}).json()
+        st = client.get(f"/api/machines/{m}/vnc/status").json()
         assert st["open"] is False and st["bridge"]["state"] == "stopped"  # a tela é sob demanda
         assert st["panel"]["state"] == "idle"
-        with client.websocket_connect(f"/ws/vnc?machine={m}") as ws:  # abre a tela (e a ponte)
+        with client.websocket_connect(f"/ws/machines/{m}/vnc") as ws:  # abre a tela (e a ponte)
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_bytes()
         assert exc.value.code == 1008 and "falta no servidor" in exc.value.reason
-        r = client.get("/api/vnc/status", params={"machine": m})
+        r = client.get(f"/api/machines/{m}/vnc/status")
         assert r.status_code == 200
         st = r.json()
         assert st["bridge"]["state"] == "missing"
@@ -311,7 +311,7 @@ def test_ws_vnc_acima_do_limite_fecha_com_1013(tmp_path, client_as):
     try:
         client = client_as("mae")
         client.portal.call(fleet.open_screen, ids[0])
-        with client.websocket_connect(f"/ws/vnc?machine={ids[1]}") as ws:
+        with client.websocket_connect(f"/ws/machines/{ids[1]}/vnc") as ws:
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_bytes()
         assert exc.value.code == 1013
@@ -327,8 +327,7 @@ def test_ads_sem_tela_nao_tem_vnc(tmp_path, client_as):
     try:
         client = client_as("mae")
         assert client.get(f"/api/machines/{m}/info").json()["vnc"] is False
-        assert client.get("/api/vnc/status", params={"machine": m}).status_code == 404
-        assert client.get("/api/vnc/status").status_code == 422  # machine é obrigatório
+        assert client.get(f"/api/machines/{m}/vnc/status").status_code == 404
     finally:
         del main.app.state.fleet
 
@@ -337,7 +336,7 @@ def test_status_da_br_sem_ponte(api):
     client, store, a, b = api
     r = client.post("/api/machines", json={"name": "BR", "kind": "em63", "host": "127.0.0.1",
                                            "vnc_port": 59999, "vnc_view_password": "v"})
-    st = client.get("/api/vnc/status", params={"machine": r.json()["id"]}).json()
+    st = client.get(f"/api/machines/{r.json()["id"]}/vnc/status").json()
     assert "bridge" not in st and "panel" in st
 
 
@@ -486,15 +485,15 @@ def test_em_preparacao_invisivel_para_cliente(multi):
 def test_ws_de_maquina_de_outro_cliente_fecha(multi):
     cli = multi.client_as("cliente", multi.ca)
     rt = main.app.state.fleet.runtime(multi.mb)
-    for url in (f"/ws/machines/{multi.mb}", f"/ws/vnc?machine={multi.mb}"):
+    for url in (f"/ws/machines/{multi.mb}", f"/ws/machines/{multi.mb}/vnc"):
         with cli.websocket_connect(url) as ws:
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_bytes() if "vnc" in url else ws.receive_json()
         assert exc.value.code == 4404 and exc.value.reason == "Máquina não encontrada", url
     assert rt.viewers == 0
-    for path in (f"/api/vnc/status?machine={multi.mb}",):
+    for path in (f"/api/machines/{multi.mb}/vnc/status",):
         assert cli.get(path).status_code == 404
-    r = cli.post(f"/api/vnc/control?machine={multi.mb}", json={"sid": "x", "action": "take"})
+    r = cli.post(f"/api/machines/{multi.mb}/vnc/control", json={"sid": "x", "action": "take"})
     assert r.status_code == 404
     with cli.websocket_connect(f"/ws/machines/{multi.ma}") as ws:
         assert "status" in ws.receive_json()
@@ -516,15 +515,15 @@ def test_controle_da_tela_por_perfil(multi):
     cli = multi.client_as("cliente", multi.ca)
     fleet = main.app.state.fleet
     assert fleet.runtime(multi.ma).hub is None  # tela fechada: o perfil é conferido antes
-    r = cli.post(f"/api/vnc/control?machine={multi.ma}", json={"sid": "x", "action": "take"})
+    r = cli.post(f"/api/machines/{multi.ma}/vnc/control", json={"sid": "x", "action": "take"})
     assert r.status_code == 403 and r.json()["detail"] == "Cliente só visualiza a tela."
     assert cli.portal.call(fleet.open_screen, multi.ma) is fleet.runtime(multi.ma).hub
-    r = cli.post(f"/api/vnc/control?machine={multi.ma}", json={"sid": "x", "action": "take"})
+    r = cli.post(f"/api/machines/{multi.ma}/vnc/control", json={"sid": "x", "action": "take"})
     assert r.status_code == 403 and r.json()["detail"] == "Cliente só visualiza a tela."
     tec = multi.client_as("tecnico")
-    r = tec.post(f"/api/vnc/control?machine={multi.ma}", json={"sid": "x", "action": "take"})
+    r = tec.post(f"/api/machines/{multi.ma}/vnc/control", json={"sid": "x", "action": "take"})
     assert r.status_code == 403 and r.json()["detail"] == "Precisa da autorização do cliente."
-    assert cli.get("/api/vnc/status", params={"machine": multi.ma}).status_code == 200
+    assert cli.get(f"/api/machines/{multi.ma}/vnc/status").status_code == 200
 
 
 def test_nenhuma_senha_em_resposta(multi):
@@ -630,9 +629,9 @@ def test_cliente_nunca_ve_ip_nem_porta(offline):
         assert msg["status"]["last_error"] == "Sem conexão com a máquina."
     hub = cli.portal.call(fleet.open_screen, offline.ma)
     hub.state, hub.error = "error", "painel 10.1.1.1:5911: ConnectionRefusedError"
-    hub.controller = SimpleNamespace(peer="192.168.77.7", control_since=time.time(),
+    hub.controller = SimpleNamespace(peer="192.168.77.7", label="Bruno (técnico)", control_since=time.time(),
                                      last_input=time.monotonic())
-    st = cli.get("/api/vnc/status", params={"machine": offline.ma})
+    st = cli.get(f"/api/machines/{offline.ma}/vnc/status")
     texts.append(st.text)
     assert st.json()["panel"]["error"] == "Tela indisponível no momento."
     assert st.json()["controller"]["label"] == "Técnico em atendimento"
@@ -644,9 +643,9 @@ def test_cliente_nunca_ve_ip_nem_porta(offline):
     assert "10.1.1.1" in tec.get(base + "/live").json()["status"]["last_error"]
     assert tec.get(base + "/live", params={"as": "cliente"}).json()["status"]["last_error"] == \
         "Sem conexão com a máquina."
-    st = tec.get("/api/vnc/status", params={"machine": offline.ma}).json()
+    st = tec.get(f"/api/machines/{offline.ma}/vnc/status").json()
     assert st["controller"]["peer"] == "192.168.77.7" and "10.1.1.1" in st["panel"]["error"]
-    st = tec.get("/api/vnc/status", params={"machine": offline.ma, "as": "cliente"}).text
+    st = tec.get(f"/api/machines/{offline.ma}/vnc/status", params={"as": "cliente"}).text
     assert "192.168.77.7" not in st and "10.1.1.1" not in st
     hub.controller = None
 
@@ -661,11 +660,11 @@ def test_cliente_nao_ve_erro_da_ponte(tmp_path, client_as, accounts):
                                  bridge_factory=_MissingBridge)
     try:
         cli = client_as("cliente", ca)
-        with cli.websocket_connect(f"/ws/vnc?machine={m}") as ws:
+        with cli.websocket_connect(f"/ws/machines/{m}/vnc") as ws:
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_bytes()
         assert exc.value.code == 1008 and exc.value.reason == "Tela indisponível no momento."
-        st = cli.get("/api/vnc/status", params={"machine": m}).json()
+        st = cli.get(f"/api/machines/{m}/vnc/status").json()
         assert st["bridge"]["state"] == "missing"
         assert st["bridge"]["error"] == "Tela indisponível no momento."
     finally:
