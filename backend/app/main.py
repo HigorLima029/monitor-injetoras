@@ -20,6 +20,7 @@ from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settin
 from .manager import MachineManager
 from .vnc_hub import VncHub, WebSocketTransport
 from .molds import Mold
+from . import compare as compare_calc
 from . import oee as oee_calc
 from . import reports
 from .auvo import AuvoClient
@@ -489,6 +490,14 @@ def _machine_desc(m) -> str:
     return f"{m.name} (conexão: {kind}; confirme modelo e controlador com o usuário)" if kind else m.name
 
 
+def _tool_comparar(periodo: str = "7d") -> dict:
+    p = str(periodo or "7d").lower().replace(" ", "")
+    p = {"dia": "hoje", "24": "24h", "7": "7d", "semana": "7d", "30": "30d", "mes": "30d", "mês": "30d"}.get(p, p)
+    if p not in compare_calc.PERIODS:
+        p = "7d"
+    return compare_calc.ranking_summary(compare_calc.compare(_mgr(app), p))
+
+
 def _tool_manual(busca: str = "", familia: str = "") -> dict:
     kb = _kb()
     if not kb.documents:
@@ -511,6 +520,10 @@ ASSISTANT_TOOLS = [
     Tool("ordens", "Ordens de produção abertas da máquina: planejado, produzido, faltam, ritmo e previsão de término.", _NONE, _tool_ordens),
     Tool("alarmes", "Alarmes ativos agora e ocorrências no período, com os mais frequentes.", _H, _tool_alarmes),
     Tool("parametros_alterados", "Alterações de parâmetros da máquina no período (antes e depois).", _H, _tool_parametros),
+    Tool("comparar_maquinas", "Compara TODAS as máquinas no mesmo período: peças, refugo, OEE (disponibilidade, desempenho, qualidade), horas produzindo e paradas, maior motivo de parada, ciclo médio x padrão e peças por hora, já com ranking. Use para 'qual rendeu mais/menos', 'compare as máquinas', 'ranking'.",
+         {"type": "object", "properties": {
+             "periodo": {"type": "string", "enum": ["hoje", "24h", "7d", "30d"], "description": "período (padrão 7d)"}}},
+         _tool_comparar),
     Tool("manual_chen_hsong", "Busca na base técnica da Chen Hsong: alarmes B&R SmartMold 9 e Inovance ES810, triagem por sintoma e catálogos (DM III, FOCUS SVP/2, JM MK6, MK6 Large, MK6 PRO, MK6.6/BR, JM-PET, SM TP, SPARK AE/EH, SPEED Servo, UPVC). Devolve trechos com documento e página.",
          {"type": "object", "properties": {
              "busca": {"type": "string", "description": "palavras-chave: código e texto do alarme, sintoma, peça ou especificação"},
@@ -1013,6 +1026,15 @@ def oee(period: str = "atual"):
     r = oee_calc.compute(c.storage, mgr.store, mgr.machine.id, start, end, now)
     r["label"] = label
     return r
+
+
+@app.get("/api/compare")
+def compare_machines(period: str = "7d"):
+    """Todas as máquinas no mesmo período: peças, refugo, OEE, paradas e ciclo."""
+    try:
+        return compare_calc.compare(_mgr(app), period)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 
 
 @app.get("/api/oee/daily")

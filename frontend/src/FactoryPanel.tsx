@@ -20,6 +20,7 @@ const ESTADO_TXT: Record<Estado, string> = {
 function estadoDe(m: Machine, activeId: number | null, live: Live | null): Estado {
   if (m.id === activeId && live) return live.status.connected ? live.status.state : 'offline'
   const st = m.status
+  if (st?.online === true && st.state) return st.state as Estado  // simulada em segundo plano (demo)
   if (st?.online === true) return 'online'
   if (st?.online === false) return 'offline'
   return 'desconhecido'
@@ -71,6 +72,10 @@ export function FactoryPanel({ live }: { live: Live | null }) {
   const oee = usePoll<Oee>(`/api/oee?period=${period}`, 15000).data
   const orders = usePoll<{ orders: Order[] }>(activeId ? `/api/orders?machine_id=${activeId}` : null, 15000).data?.orders
   const alarms = usePoll<Alarms>('/api/alarms?hours=24', 15000).data
+  // números de hoje de todas as máquinas que têm histórico (no demo, todas) e as ordens de cada uma
+  const fleet = usePoll<{ machines: { id: number; pieces: number; oee: number | null; avg_cycle: number | null; coverage: number }[] }>(
+    '/api/compare?period=hoje', 30000).data?.machines ?? []
+  const allOrders = usePoll<{ orders: Order[] }>('/api/orders', 30000).data?.orders ?? []
   const peris = usePoll<{ peripherals: PeripheralLive[] }>('/api/peripherals/live', 10000).data?.peripherals ?? []
 
   useEffect(() => {
@@ -157,7 +162,11 @@ export function FactoryPanel({ live }: { live: Live | null }) {
         {machines.map((m, i) => {
           const est = estados[i]
           const isActive = m.id === activeId
-          const prog = isActive && ordem ? ordem.progress : null // 0 a 100
+          const ordemM = isActive ? ordem
+            : allOrders.find((o) => o.machine_id === m.id && o.status === 'andamento')
+              ?? allOrders.find((o) => o.machine_id === m.id && o.status === 'pausada') ?? null
+          const hoje = fleet.find((f) => f.id === m.id && f.coverage > 0)
+          const prog = ordemM ? ordemM.progress : null // 0 a 100
           const mp = isActive ? peris.filter((p) => p.machine_id === m.id) : []
           return (
             <article key={m.id} className={`fp-card ${est}`}>
@@ -172,6 +181,13 @@ export function FactoryPanel({ live }: { live: Live | null }) {
                   <div><dt>Ciclo</dt><dd>{fmt(num(v.CycleMonitor), 1)} s</dd></div>
                   <div><dt>Produzido</dt><dd>{ordem ? `${fmt(ordem.produced, 0)} / ${fmt(ordem.planned, 0)}` : '—'}</dd></div>
                   {mp.map((p) => <div key={p.id}><dt>{p.name}</dt><dd className={`peri ${p.state}`}>{ACAO_TEXT[p.estado ?? ''] ?? p.estado ?? p.state}</dd></div>)}
+                </dl>
+              ) : hoje ? (
+                <dl>
+                  <div><dt>Ordem</dt><dd>{ordemM?.code ?? '—'}</dd></div>
+                  <div><dt>Produto</dt><dd>{ordemM?.product || m.mold?.mold_name || '—'}</dd></div>
+                  <div><dt>Peças hoje</dt><dd>{fmt(hoje.pieces, 0)}</dd></div>
+                  <div><dt>OEE hoje</dt><dd>{hoje.oee === null ? '—' : `${fmt(hoje.oee * 100, 1)}%`}</dd></div>
                 </dl>
               ) : (
                 <p className="fp-muted">{est === 'offline' ? 'Sem comunicação' : 'Números aparecem quando esta máquina estiver aberta no Monitor'}</p>

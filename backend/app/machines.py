@@ -269,11 +269,14 @@ def seed_from_settings(store: MachineStore, settings, machines_dir: str) -> None
         except Exception:  # cópia do histórico nunca bloqueia a inicialização
             log.exception("falha ao migrar histórico da máquina %s", created.id)
         if getattr(settings, "simulate", False):  # cadastro vazio + simulador = demonstração
-            try:  # demonstração: já abre com ordens de exemplo
-                from .demo_seed import seed_orders
-                seed_orders(store, created.id)
+            try:  # demonstração: frota de 5 injetoras com 7 dias de histórico, moldes e ordens
+                from .demo_seed import seed_fleet, seed_orders
+                if getattr(settings, "demo_fleet", True):
+                    seed_fleet(store, machines_dir, first_id=created.id)
+                else:
+                    seed_orders(store, created.id)
             except Exception:
-                log.exception("falha ao criar as ordens de exemplo")
+                log.exception("falha ao montar a frota do demo")
 
 
 def _seed_machine(store: MachineStore, settings) -> Machine:

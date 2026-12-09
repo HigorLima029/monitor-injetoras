@@ -40,6 +40,7 @@ const TOOL_TEXT: Record<string, string> = {
   estado_atual: 'estado agora', producao: 'produção', paradas: 'paradas', oee: 'OEE', ordens: 'ordens',
   alarmes: 'alarmes', parametros_alterados: 'parâmetros', perifericos: 'periféricos',
   manual_chen_hsong: 'manuais Chen Hsong',
+  comparar_maquinas: 'comparação das máquinas',
 }
 
 const SUGESTOES = [
@@ -49,6 +50,7 @@ const SUGESTOES = [
   'Qual o OEE do turno e onde está a maior perda?',
   'A ordem atual termina hoje?',
   'O Shini teve falta de material hoje?',
+  'Qual máquina rendeu mais e qual rendeu menos nos últimos 7 dias?',
   'O que significa o alarme 9 da B&R SmartMold 9?',
   'Qual a força de fechamento da JM208 MK6 PRO?',
 ]

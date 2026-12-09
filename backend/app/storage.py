@@ -45,6 +45,12 @@ class Storage(StopStorageMixin, ParamStorageMixin, PeripheralEventsMixin):
         with self._lock, self._conn:
             self._conn.executemany("INSERT INTO samples(ts, tag, value) VALUES (?,?,?)", rows)
 
+    def add_samples_many(self, batch: list[tuple[float, dict[str, float | None]]]) -> None:
+        """Várias leituras numa transação só (histórico do demo: milhares de leituras de uma vez)."""
+        rows = [(ts, tag, v) for ts, values in batch for tag, v in values.items()]
+        with self._lock, self._conn:
+            self._conn.executemany("INSERT INTO samples(ts, tag, value) VALUES (?,?,?)", rows)
+
     def history(self, tags: list[str], since: float, max_points: int = 300) -> dict[str, list[list[float]]]:
         """Série por tag como [[ts, valor], ...], reduzida para no máximo ~max_points."""
         if not tags:

@@ -712,3 +712,33 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
   .fp-head { grid-template-columns: 1fr; text-align: center; }
 }
 @media (prefers-reduced-motion: reduce) { .fp-ring .bar, .fp-progress i { transition: none; } }
+
+/* ---- Comparar máquinas ---- */
+.compare-page { display: grid; gap: 14px; }
+.compare-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.compare-head h2 { margin: 0 0 2px; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+.seg button { padding: 6px 14px; border: 0; background: transparent; color: var(--ink-2); font: inherit; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button.on { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--ink); font-weight: 600; }
+.seg button:focus-visible, .th-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.compare-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.compare-card { display: grid; gap: 4px; }
+.compare-card strong { font-size: 22px; }
+.compare-card span { display: inline-flex; align-items: center; gap: 4px; }
+.compare-card.good { border-left: 3px solid var(--good, #2fbf71); }
+.compare-card.bad { border-left: 3px solid var(--critical, #ef4444); }
+.compare-charts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.compare-charts h3, .compare-page section > h3 { margin: 0 0 8px; font-size: 15px; }
+.table-wrap { overflow-x: auto; }
+.compare-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.compare-table th, .compare-table td { padding: 8px 10px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+.compare-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.compare-table td.strong { font-weight: 700; }
+.compare-table tr.best td:first-child { box-shadow: inset 3px 0 0 var(--good, #2fbf71); }
+.compare-table tr.worst td:first-child { box-shadow: inset 3px 0 0 var(--critical, #ef4444); }
+.th-sort { border: 0; background: none; padding: 0; font: inherit; color: var(--ink-2); cursor: pointer; }
+.th-sort.on { color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+.compare-warn { color: var(--warning, #b7791f); margin-top: 2px; }
+.compare-slow { color: var(--critical, #ef4444); vertical-align: -2px; margin-left: 2px; }
+@media (max-width: 900px) { .compare-charts { grid-template-columns: 1fr; } }
