@@ -75,7 +75,7 @@ export function Overview({ info, live, tokens }: PageProps) {
           sub={`${fmt(prod?.bad ?? null, 0)} peças ruins`} />
         <Tile icon={<AlertTriangle size={16} aria-hidden="true" />} label="Alarmes ativos"
           value={String(active)} alert={active > 0}
-          sub={`${alarms?.monitored ?? '—'} alarmes monitorados`} />
+          sub={`${alarms?.monitored ?? '—'} tipos de alarme acompanhados`} />
         {comModo && (
           <Tile icon={<SlidersHorizontal size={16} aria-hidden="true" />} label="Modo de operação"
             value={modo === null ? '—' : (MODOS_BECKHOFF[modo] ?? `Código ${modo}`)}
