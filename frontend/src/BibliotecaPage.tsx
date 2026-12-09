@@ -86,7 +86,7 @@ export function BibliotecaPage({ painel, machineName }: { painel?: string; machi
       )}
 
       {envio && data && (
-        <EnvioForm familias={data.familias} padrao={painel ?? 'geral'} maxMb={data.max_mb}
+        <EnvioForm familias={data.familias} padrao={filtro || painel || 'geral'} maxMb={data.max_mb}
           onClose={() => setEnvio(false)}
           onSent={(it) => { setEnvio(false); reload(); abrir(it) }} />
       )}
