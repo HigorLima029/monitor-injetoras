@@ -12,7 +12,8 @@ const KIND_LABEL: Record<MachineKind, string> = {
 }
 
 interface Draft {
-  client: string
+  /** id do cliente; '' = em preparação (sem cliente) */
+  client_id: string
   name: string
   kind: MachineKind
   host: string
@@ -30,14 +31,14 @@ interface Draft {
 }
 
 const EMPTY: Draft = {
-  client: 'Chen Hsong', name: '', kind: 'chy', host: '', opcua_port: '4840', namespace: '',
+  client_id: '', name: '', kind: 'chy', host: '', opcua_port: '4840', namespace: '',
   ams_net_id: '', ads_port: '801', vnc_enabled: false, vnc_port: '5900',
   vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: '',
 }
 
 function draftOf(m: Machine): Draft {
   return {
-    client: m.client_name, name: m.name, kind: m.kind, host: m.host ?? '', opcua_port: String(m.opcua_port ?? 4840),
+    client_id: m.client_id == null ? '' : String(m.client_id), name: m.name, kind: m.kind, host: m.host ?? '', opcua_port: String(m.opcua_port ?? 4840),
     namespace: m.namespace == null ? '' : String(m.namespace), ams_net_id: m.ams_net_id ?? '',
     ads_port: String(m.ads_port ?? 801), vnc_enabled: m.vnc_enabled ?? false, vnc_port: String(m.vnc_port ?? 5900),
     vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: m.notes ?? '',
@@ -62,7 +63,6 @@ function retargets(d: Draft, orig: Draft | null): boolean {
 function validate(d: Draft): Partial<Record<keyof Draft, string>> {
   const e: Partial<Record<keyof Draft, string>> = {}
   if (!d.name.trim()) e.name = 'Dê um nome para a máquina.'
-  if (!d.client.trim()) e.client = 'Informe o cliente.'
   if (!d.host.trim()) e.host = 'Informe o IP ou o nome da máquina na rede.'
   const opc = d.kind === 'chy' || d.kind === 'em63'
   if (opc && !isPort(d.opcua_port)) e.opcua_port = 'Use um número de 1 a 65535.'
@@ -85,8 +85,10 @@ function toInput(d: Draft, orig: Draft | null): MachineInput {
   const kindChanged = !!orig && orig.kind !== d.kind
   const changed = (k: keyof Draft) => !orig || kindChanged || orig[k] !== d[k]
   const body: MachineInput = {}
-  const base = (['client', 'name', 'kind', 'host', 'notes'] as const)
+  const base = (['name', 'kind', 'host', 'notes'] as const)
   for (const k of base) if (!orig || orig[k] !== d[k]) body[k] = d[k].trim() as never
+  // vínculo com o cliente; vazio = em preparação (o cliente ainda não vê a máquina)
+  if (!orig || orig.client_id !== d.client_id) body.client_id = d.client_id ? +d.client_id : null
   if (d.kind === 'chy' || d.kind === 'em63') {
     if (changed('opcua_port')) body.opcua_port = +d.opcua_port
     if (changed('namespace')) body.namespace = d.namespace.trim() ? +d.namespace : null
@@ -162,7 +164,6 @@ export function MachinesPage({ me }: { me: Me }) {
     return [...map.entries()].sort(([a], [b]) =>
       a === EM_PREPARACAO ? 1 : b === EM_PREPARACAO ? -1 : a.localeCompare(b, 'pt-BR'))
   }, [shown])
-  const clients = (clientsList ?? []).map((c) => c.name)
   const refresh = () => { reload() }
   const fail = (e: unknown) => setNotice(e instanceof ApiError ? e.messages : [e instanceof Error ? e.message : String(e)])
 
@@ -246,6 +247,11 @@ export function MachinesPage({ me }: { me: Me }) {
                           <strong>{m.name}</strong>
                           {st && <span className={`state-text ${st}`}>{STATE_TEXT[st]}</span>}
                           {alarms > 0 && <span className="alarm-chip">{alarms === 1 ? '1 alarme' : `${alarms} alarmes`}</span>}
+                          {m.vnc_sem_senha && (
+                            <span className="warn-chip" title="A tela ao vivo deste painel não tem senha VNC. Coloque a senha na visita de instalação.">
+                              <AlertTriangle size={12} aria-hidden="true" />Painel sem senha VNC
+                            </span>
+                          )}
                         </div>
                         <div className="machine-sub">
                           <span>{KIND_LABEL[m.kind]}</span>
@@ -280,7 +286,7 @@ export function MachinesPage({ me }: { me: Me }) {
           <MachineForm
             key={editing === 'new' ? 'new' : editing.id}
             machine={editing === 'new' ? null : editing}
-            clients={clients}
+            clients={clientsList ?? []}
             onClose={() => setEditing(null)}
             onSaved={() => { setEditing(null); refresh() }}
           />
@@ -291,7 +297,7 @@ export function MachinesPage({ me }: { me: Me }) {
 }
 
 function MachineForm({ machine, clients, onClose, onSaved }: {
-  machine: Machine | null; clients: string[]; onClose: () => void; onSaved: () => void
+  machine: Machine | null; clients: ClientRow[]; onClose: () => void; onSaved: () => void
 }) {
   const orig = useMemo(() => (machine ? draftOf(machine) : null), [machine])
   const [d, setD] = useState<Draft>(orig ?? { ...EMPTY, vnc_enabled: vncDefault(EMPTY.kind) })
@@ -356,8 +362,16 @@ function MachineForm({ machine, clients, onClose, onSaved }: {
       )}
 
       <div className="form-grid">
-        {text('client', 'Cliente', { list: 'clientes-conhecidos' })}
-        <datalist id="clientes-conhecidos">{clients.map((c) => <option key={c} value={c} />)}</datalist>
+        <label className="field">
+          Cliente
+          <select value={d.client_id} onChange={(e) => set('client_id', e.target.value)}>
+            <option value="">{EM_PREPARACAO} (o cliente ainda não vê)</option>
+            {clients.filter((c) => c.active || String(c.id) === d.client_id).map((c) => (
+              <option key={c.id} value={String(c.id)}>{c.name}{c.active ? '' : ' (desativado)'}</option>
+            ))}
+          </select>
+          <span className="field-hint">Cadastre e teste a máquina em preparação; vincule ao cliente quando estiver pronta.</span>
+        </label>
         {text('name', 'Nome da máquina', { placeholder: 'Ex.: Injetora 03' })}
         <label className="field">
           Tipo

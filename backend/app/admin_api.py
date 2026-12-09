@@ -210,7 +210,7 @@ def change_my_password(body: MyPasswordIn, request: Request, user: User = Depend
         raise HTTPException(429, f"Muitas tentativas. Tente de novo em {max(1, int(wait + 0.999))} s.")
     if acc.check_password(user.username, body.current) is None:
         acc.log("senha_recusada", user, ip=ip, detail="senha atual incorreta")
-        raise HTTPException(401, "Senha atual incorreta.")
+        raise HTTPException(403, "Senha atual incorreta.")  # 401 = sem sessão; não desloga
     st.limiter.release(user.username, ip)
     try:
         acc.set_password(user.id, body.new)

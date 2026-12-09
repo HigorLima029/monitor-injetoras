@@ -478,3 +478,22 @@ textarea { resize: vertical; }
 a.btn { text-decoration: none; color: inherit; }
 a.btn.primary { color: var(--panel); }
 .filters .check { padding-bottom: 7px; }
+.warn-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; background: color-mix(in srgb, var(--warning, #d97706) 16%, var(--panel)); color: var(--ink); border: 1px solid color-mix(in srgb, var(--warning, #d97706) 45%, var(--panel)); }
+/* ---- administração -------------------------------------------------------------- */
+.inline-form { display: grid; gap: 12px; }
+.inline-form .field input, .inline-form .field select { max-width: 420px; }
+.form-row { display: grid; gap: 12px 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-items: start; }
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.row-edit { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.row-edit input { padding: 5px 8px; font: inherit; border: 1px solid var(--rule); border-radius: var(--radius-sm); background: var(--panel); color: inherit; }
+tr.inactive td { color: var(--ink-3); }
+tr.highlight td { background: color-mix(in srgb, var(--warning, #d97706) 12%, var(--panel)); }
+table.audit td.detail { max-width: 360px; overflow-wrap: anywhere; }
+td.right-num, th.right-num { text-align: right; }
+.nowrap { white-space: nowrap; }
+.stack.narrow { max-width: 640px; }
+.rail-foot .foot-link {
+  background: rgba(255, 255, 255, 0.06); border-radius: var(--radius-sm); padding: 7px 10px;
+  color: var(--rail-ink); display: flex; gap: 8px; align-items: center; text-decoration: none;
+}
+.rail-foot .foot-link[aria-current='page'] { background: var(--rail-active); color: #fff; }

@@ -155,7 +155,9 @@ def test_trocar_a_propria_senha_exige_a_atual(adm, client_as, accounts):
     outro.portal = cli.portal
     login_user(outro, accounts, "cliente1")
     r = cli.post("/api/me/password", json={"current": "errada", "new": "nova-senha-forte"})
-    assert r.status_code == 401
+    # 403, não 401: senha atual errada não é "sessão encerrada" (o navegador não desloga)
+    assert r.status_code == 403 and r.json()["detail"] == "Senha atual incorreta."
+    assert cli.get("/api/me").status_code == 200
     r = cli.post("/api/me/password", json={"current": SENHA_TESTE, "new": "curta"})
     assert r.status_code == 422
     r = cli.post("/api/me/password", json={"current": SENHA_TESTE, "new": "nova-senha-forte"})

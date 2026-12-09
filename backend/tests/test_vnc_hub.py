@@ -451,7 +451,9 @@ def test_tecnico_com_autorizacao_e_senha_assume(tela, client_as, accounts):
     with tec.websocket_connect(f"/ws/machines/{mid}/vnc?sid=t1", subprotocols=["binary"]) as ws:
         rfb(ws)
         r = _take(tec, mid, "t1", password="senha-errada")
-        assert r.status_code == 401 and r.json()["detail"] == "Senha ou código incorretos."
+        # 403, não 401: senha errada aqui não é "sessão encerrada" (o navegador não desloga)
+        assert r.status_code == 403 and r.json()["detail"] == "Senha ou código incorretos."
+        assert tec.get("/api/me").status_code == 200
         r = _take(tec, mid, "t1")
         assert r.status_code == 200 and r.json()["ok"]
         st = _status(tec, mid, "t1")
@@ -477,7 +479,7 @@ def test_cada_tomada_pede_senha_de_novo(tela, client_as):
         assert _take(tec, mid, "t1").status_code == 200
         tec.post(f"/api/machines/{mid}/vnc/control", json={"sid": "t1", "action": "release"})
         r = tec.post(f"/api/machines/{mid}/vnc/control", json={"sid": "t1", "action": "take"})
-        assert r.status_code == 401
+        assert r.status_code == 403
 
 
 def test_sessao_de_tela_de_outra_pessoa_nao_serve(tela, client_as):
@@ -565,7 +567,7 @@ def test_mae_em_nome_do_cliente_exige_motivo_e_aparece_para_o_cliente(tela, clie
     u = accounts.get_by_username("mae1")
     with mae.websocket_connect(f"/ws/machines/{mid}/vnc?sid=m1", subprotocols=["binary"]) as ws:
         rfb(ws)
-        assert _take(mae, mid, "m1").status_code == 401  # faltou o código
+        assert _take(mae, mid, "m1").status_code == 403  # faltou o código
         code = totp_code(accounts.totp_secret(u.id), time.time() + 30)  # o do login já foi usado
         assert _take(mae, mid, "m1", code=code).status_code == 200
 

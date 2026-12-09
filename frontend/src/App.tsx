@@ -1,11 +1,12 @@
 import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
-  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, Users,
+  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users,
 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
 import { isStaff, ROLE_LABEL, useMe, type Me } from './auth'
+import { AuditPage, ClientsPage, MyAccountPage, UsersPage } from './AdminPages'
 import { LoginPage } from './LoginPage'
 import { MachinesPage } from './MachinesPage'
 import { StateBadge } from './components/widgets'
@@ -76,7 +77,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
   // página de administração só para a conta mãe: os outros voltam para Máquinas
   useEffect(() => {
-    if (route.kind !== 'm' && route.kind !== 'maquinas' && me.role !== 'mae') window.location.hash = '#/maquinas'
+    if (route.kind !== 'm' && route.kind !== 'maquinas' && route.kind !== 'conta' && me.role !== 'mae') window.location.hash = '#/maquinas'
   }, [route, me.role])
 
   const infoUrl = machineId === null ? null : machineUrl(machineId, '/info', viewAsClient)
@@ -136,6 +137,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             <strong>{me.name}</strong>
             <span>{ROLE_LABEL[me.role]}{me.role === 'cliente' && me.client_name ? ` · ${me.client_name}` : ''}</span>
           </div>
+          <a className="foot-link" href="#/conta" aria-current={route.kind === 'conta' ? 'page' : undefined}><UserCog size={15} aria-hidden="true" />Minha conta</a>
           <button onClick={onLogout}><LogOut size={15} aria-hidden="true" />Sair</button>
           <button onClick={() => setChoice(THEME_NEXT[choice])} title="Trocar tema">
             {choice === 'dark' ? <Moon size={15} /> : choice === 'light' ? <Sun size={15} /> : <SunMoon size={15} />}
@@ -148,12 +150,10 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       <main className="main">
         {route.kind === 'maquinas' && <MachinesPage me={me} />}
 
-        {route.kind !== 'maquinas' && route.kind !== 'm' && (
-          <div className="panel">
-            <h2 style={{ marginTop: 0 }}>{ADMIN_PAGES.find((p) => p.id === route.kind)?.label}</h2>
-            <p className="muted">Esta página chega na próxima etapa.</p>
-          </div>
-        )}
+        {route.kind === 'conta' && <MyAccountPage me={me} />}
+        {me.role === 'mae' && route.kind === 'clientes' && <ClientsPage />}
+        {me.role === 'mae' && route.kind === 'usuarios' && <UsersPage me={me} />}
+        {me.role === 'mae' && route.kind === 'registros' && <AuditPage />}
 
         {route.kind === 'm' && notFound && (
           <div className="stack">

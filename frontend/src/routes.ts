@@ -2,11 +2,12 @@
  * #/maquinas            lista de máquinas
  * #/m/<id>/<pagina>     uma máquina (cada aba pode estar numa máquina diferente)
  * #/clientes, #/usuarios, #/registros   só conta mãe
+ * #/conta              minha conta (trocar a própria senha)
  */
 export const MACHINE_PAGE_IDS = ['geral', 'painel', 'tela', 'temperaturas', 'producao', 'alarmes', 'variaveis'] as const
 export type MachinePageId = typeof MACHINE_PAGE_IDS[number]
 export type AdminPageId = 'clientes' | 'usuarios' | 'registros'
-export type Route = { kind: 'maquinas' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
+export type Route = { kind: 'maquinas' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean)
@@ -15,6 +16,7 @@ export function parseRoute(hash: string): Route {
     return { kind: 'm', id: Number(parts[1]), page }
   }
   if (parts[0] === 'clientes' || parts[0] === 'usuarios' || parts[0] === 'registros') return { kind: parts[0] }
+  if (parts[0] === 'conta') return { kind: 'conta' }
   return { kind: 'maquinas' }
 }
 

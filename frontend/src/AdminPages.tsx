@@ -1,0 +1,431 @@
+import { AlertTriangle, Check, KeyRound, Pencil, Plus, X } from 'lucide-react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  ApiError, changeMyPassword, resetPassword, saveClient, saveUser, usePoll,
+  type AuditRow, type ClientRow, type MachineList, type UserRow,
+} from './api'
+import { ROLE_LABEL, type Me, type Role } from './auth'
+import { dateTime } from './format'
+
+/* Páginas da conta mãe (Clientes, Usuários, Registros) e "Minha conta" (todos). */
+
+const messages = (e: unknown) => (e instanceof ApiError ? e.messages : [e instanceof Error ? e.message : String(e)])
+
+function Errors({ list }: { list: string[] }) {
+  if (!list.length) return null
+  return (
+    <div className="banner error" role="alert">
+      <AlertTriangle size={18} aria-hidden="true" />
+      <div>{list.map((m) => <p key={m}>{m}</p>)}</div>
+    </div>
+  )
+}
+
+function Done({ text }: { text: string }) {
+  if (!text) return null
+  return <div className="banner info" role="status"><Check size={18} aria-hidden="true" /><p>{text}</p></div>
+}
+
+function PageHead({ title, sub, action }: { title: string; sub: string; action?: ReactNode }) {
+  return (
+    <div className="page-head">
+      <div><h2>{title}</h2><p>{sub}</p></div>
+      <span className="spacer" />
+      {action}
+    </div>
+  )
+}
+
+/* ---- Clientes -------------------------------------------------------------------- */
+export function ClientsPage() {
+  const { data, error, reload } = usePoll<ClientRow[]>('/api/clients', 30000)
+  const [creating, setCreating] = useState(false)
+  const [name, setName] = useState('')
+  const [editing, setEditing] = useState<number | null>(null)
+  const [editName, setEditName] = useState('')
+  const [errors, setErrors] = useState<string[]>([])
+  const [done, setDone] = useState('')
+  const [confirmOff, setConfirmOff] = useState<number | null>(null)
+
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setErrors([]); setDone('')
+    try { await fn(); setDone(ok); reload(); return true } catch (e) { setErrors(messages(e)); return false }
+  }
+  const create = async (ev: FormEvent) => {
+    ev.preventDefault()
+    if (!name.trim()) { setErrors(['Informe o nome do cliente.']); return }
+    if (await run(() => saveClient({ name: name.trim() }), `Cliente ${name.trim()} criado.`)) { setName(''); setCreating(false) }
+  }
+  const rename = async (c: ClientRow) => {
+    if (!editName.trim() || editName.trim() === c.name) { setEditing(null); return }
+    if (await run(() => saveClient({ name: editName.trim() }, c.id), `Cliente renomeado para ${editName.trim()}.`)) setEditing(null)
+  }
+
+  return (
+    <div className="stack">
+      <PageHead title="Clientes" sub="Empresas atendidas. Cada usuário cliente vê só as máquinas do cliente dele."
+        action={!creating && <button className="btn primary" onClick={() => { setCreating(true); setErrors([]) }}><Plus size={16} aria-hidden="true" />Novo cliente</button>} />
+      <Errors list={errors} />
+      <Done text={done} />
+      {error && !data && <Errors list={[`Não consegui carregar os clientes. ${error}`]} />}
+      {creating && (
+        <form className="panel inline-form" onSubmit={create} aria-label="Novo cliente">
+          <label className="field">Nome do cliente
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
+          </label>
+          <div className="form-actions">
+            <button type="submit" className="btn primary"><Check size={16} aria-hidden="true" />Criar cliente</button>
+            <button type="button" className="btn" onClick={() => { setCreating(false); setName('') }}>Cancelar</button>
+          </div>
+        </form>
+      )}
+      <div className="panel">
+        {!data && !error && <p className="muted">Carregando…</p>}
+        {data && data.length === 0 && <p className="muted" style={{ margin: 0 }}>Nenhum cliente ainda. Use <b>Novo cliente</b>.</p>}
+        {data && data.length > 0 && (
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Cliente</th><th className="right-num">Máquinas</th><th>Situação</th><th aria-label="Ações" /></tr></thead>
+              <tbody>
+                {data.map((c) => (
+                  <tr key={c.id} className={c.active ? '' : 'inactive'}>
+                    <td>
+                      {editing === c.id ? (
+                        <form className="row-edit" onSubmit={(e) => { e.preventDefault(); rename(c) }}>
+                          <input aria-label={`Novo nome de ${c.name}`} autoFocus value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={120} />
+                          <button type="submit" className="btn">Salvar</button>
+                          <button type="button" className="btn" onClick={() => setEditing(null)}>Cancelar</button>
+                        </form>
+                      ) : c.name}
+                    </td>
+                    <td className="num right-num">{c.machines}</td>
+                    <td>{c.active ? 'Ativo' : 'Desativado'}</td>
+                    <td className="row-actions">
+                      {editing !== c.id && <button className="btn" onClick={() => { setEditing(c.id); setEditName(c.name) }}><Pencil size={14} aria-hidden="true" />Renomear</button>}
+                      {c.active ? (confirmOff === c.id ? (
+                        <span className="confirm">
+                          <button className="btn danger" onClick={() => { setConfirmOff(null); run(() => saveClient({ active: false }, c.id), `Cliente ${c.name} desativado: os usuários dele não entram mais.`) }}>Desativar “{c.name}”</button>
+                          <button className="btn" onClick={() => setConfirmOff(null)}>Cancelar</button>
+                        </span>
+                      ) : (
+                        <button className="btn" onClick={() => setConfirmOff(c.id)}>Desativar</button>
+                      )) : (
+                        <button className="btn" onClick={() => run(() => saveClient({ active: true }, c.id), `Cliente ${c.name} reativado.`)}>Reativar</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="muted small" style={{ marginBottom: 0 }}>Desativar um cliente tira o acesso de todos os usuários dele (quem estiver logado sai em até 10 s). Reativar devolve.</p>
+      </div>
+    </div>
+  )
+}
+
+/* ---- Usuários -------------------------------------------------------------------- */
+interface UserDraft { username: string; name: string; role: Exclude<Role, 'mae'>; client_id: string; password: string }
+const EMPTY_USER: UserDraft = { username: '', name: '', role: 'tecnico', client_id: '', password: '' }
+
+export function UsersPage({ me }: { me: Me }) {
+  const { data, error, reload } = usePoll<UserRow[]>('/api/users', 30000)
+  const clients = usePoll<ClientRow[]>('/api/clients', 60000).data ?? []
+  const [roleFilter, setRoleFilter] = useState('')
+  const [clientFilter, setClientFilter] = useState('')
+  const [form, setForm] = useState<{ id: number | null; d: UserDraft } | null>(null)
+  const [pwFor, setPwFor] = useState<UserRow | null>(null)
+  const [newPw, setNewPw] = useState('')
+  const [errors, setErrors] = useState<string[]>([])
+  const [done, setDone] = useState('')
+
+  const shown = useMemo(() => (data ?? []).filter((u) =>
+    (!roleFilter || u.role === roleFilter) && (!clientFilter || String(u.client_id ?? '') === clientFilter)), [data, roleFilter, clientFilter])
+
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setErrors([]); setDone('')
+    try { await fn(); setDone(ok); reload(); return true } catch (e) { setErrors(messages(e)); return false }
+  }
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault()
+    if (!form) return
+    const d = form.d
+    const problems: string[] = []
+    if (form.id === null && !d.username.trim()) problems.push('Informe o login.')
+    if (!d.name.trim()) problems.push('Informe o nome.')
+    if (d.role === 'cliente' && !d.client_id) problems.push('Escolha o cliente deste usuário.')
+    if (form.id === null && d.password.length < 8) problems.push('A senha precisa ter pelo menos 8 caracteres.')
+    if (problems.length) { setErrors(problems); return }
+    const client_id = d.role === 'cliente' ? +d.client_id : null
+    const ok = form.id === null
+      ? await run(() => saveUser({ username: d.username.trim(), name: d.name.trim(), role: d.role, client_id, password: d.password }), `Usuário ${d.username.trim().toLowerCase()} criado.`)
+      : await run(() => saveUser({ name: d.name.trim(), role: d.role, ...(client_id !== null ? { client_id } : {}) }, form.id!), 'Usuário atualizado.')
+    if (ok) setForm(null)
+  }
+  const setD = <K extends keyof UserDraft>(k: K, v: UserDraft[K]) => setForm((f) => f && { ...f, d: { ...f.d, [k]: v } })
+
+  return (
+    <div className="stack">
+      <PageHead title="Usuários" sub="Técnicos e usuários de cliente. A conta mãe só é criada pelo comando do servidor."
+        action={!form && <button className="btn primary" onClick={() => { setForm({ id: null, d: EMPTY_USER }); setErrors([]); setDone('') }}><Plus size={16} aria-hidden="true" />Novo usuário</button>} />
+      <Errors list={errors} />
+      <Done text={done} />
+      {error && !data && <Errors list={[`Não consegui carregar os usuários. ${error}`]} />}
+
+      {form && (
+        <form className="panel inline-form" onSubmit={submit} noValidate aria-label={form.id === null ? 'Novo usuário' : 'Editar usuário'}>
+          <div className="panel-head">
+            <h3>{form.id === null ? 'Novo usuário' : `Editar ${form.d.username}`}</h3>
+            <button type="button" className="btn icon right" onClick={() => setForm(null)} aria-label="Fechar formulário"><X size={16} aria-hidden="true" /></button>
+          </div>
+          <div className="form-row">
+            {form.id === null && (
+              <label className="field">Login
+                <input autoFocus autoComplete="off" value={form.d.username} onChange={(e) => setD('username', e.target.value)} maxLength={60} />
+              </label>
+            )}
+            <label className="field">Nome
+              <input value={form.d.name} onChange={(e) => setD('name', e.target.value)} maxLength={120} />
+            </label>
+            <label className="field">Perfil
+              <select value={form.d.role} onChange={(e) => setD('role', e.target.value as UserDraft['role'])}>
+                <option value="tecnico">Técnico</option>
+                <option value="cliente">Cliente</option>
+              </select>
+            </label>
+            {form.d.role === 'cliente' && (
+              <label className="field">Cliente
+                <select value={form.d.client_id} onChange={(e) => setD('client_id', e.target.value)}>
+                  <option value="">Escolha…</option>
+                  {clients.filter((c) => c.active || String(c.id) === form.d.client_id).map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+                </select>
+              </label>
+            )}
+            {form.id === null && (
+              <label className="field">Senha inicial
+                <input type="password" autoComplete="new-password" value={form.d.password} onChange={(e) => setD('password', e.target.value)} />
+                <span className="field-hint">Pelo menos 8 caracteres. A pessoa pode trocar em Minha conta.</span>
+              </label>
+            )}
+          </div>
+          <div className="form-actions">
+            <button type="submit" className="btn primary"><Check size={16} aria-hidden="true" />{form.id === null ? 'Criar usuário' : 'Salvar alterações'}</button>
+            <button type="button" className="btn" onClick={() => setForm(null)}>Cancelar</button>
+          </div>
+        </form>
+      )}
+
+      {pwFor && (
+        <form className="panel inline-form" aria-label={`Nova senha de ${pwFor.username}`} onSubmit={async (e) => {
+          e.preventDefault()
+          if (await run(() => resetPassword(pwFor.id, newPw), `Senha de ${pwFor.username} redefinida; as sessões dele foram encerradas.`)) { setPwFor(null); setNewPw('') }
+        }}>
+          <label className="field">Nova senha de {pwFor.name} ({pwFor.username})
+            <input type="password" autoFocus autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+            <span className="field-hint">A pessoa sai de todos os aparelhos e entra com a senha nova.</span>
+          </label>
+          <div className="form-actions">
+            <button type="submit" className="btn primary"><KeyRound size={16} aria-hidden="true" />Redefinir senha</button>
+            <button type="button" className="btn" onClick={() => { setPwFor(null); setNewPw('') }}>Cancelar</button>
+          </div>
+        </form>
+      )}
+
+      <div className="filters" role="search" aria-label="Filtrar usuários">
+        <label className="field">Perfil
+          <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+            <option value="">Todos</option><option value="mae">Conta mãe</option><option value="tecnico">Técnico</option><option value="cliente">Cliente</option>
+          </select>
+        </label>
+        <label className="field">Cliente
+          <select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+            <option value="">Todos</option>
+            {clients.map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+          </select>
+        </label>
+      </div>
+
+      <div className="panel">
+        {!data && !error && <p className="muted">Carregando…</p>}
+        {data && shown.length === 0 && <p className="muted" style={{ margin: 0 }}>Nenhum usuário neste filtro.</p>}
+        {shown.length > 0 && (
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Nome</th><th>Login</th><th>Perfil</th><th>Cliente</th><th>2º fator</th><th>Situação</th><th aria-label="Ações" /></tr></thead>
+              <tbody>
+                {shown.map((u) => (
+                  <tr key={u.id} className={u.active ? '' : 'inactive'}>
+                    <td>{u.name}{u.id === me.id && <span className="muted"> (você)</span>}</td>
+                    <td>{u.username}</td>
+                    <td>{ROLE_LABEL[u.role]}</td>
+                    <td>{u.client_name || '—'}</td>
+                    <td>{u.has_totp ? 'Sim' : 'Não'}</td>
+                    <td>{u.active ? 'Ativo' : 'Desativado'}</td>
+                    <td className="row-actions">
+                      {u.role !== 'mae' && (
+                        <button className="btn" onClick={() => { setForm({ id: u.id, d: { username: u.username, name: u.name, role: u.role as UserDraft['role'], client_id: u.client_id ? String(u.client_id) : '', password: '' } }); setErrors([]); setDone('') }}>
+                          <Pencil size={14} aria-hidden="true" />Editar
+                        </button>
+                      )}
+                      <button className="btn" onClick={() => { setPwFor(u); setNewPw(''); setErrors([]); setDone('') }}><KeyRound size={14} aria-hidden="true" />Redefinir senha</button>
+                      {u.role !== 'mae' && (u.active
+                        ? <button className="btn" onClick={() => run(() => saveUser({ active: false }, u.id), `${u.name} desativado: saiu de todos os aparelhos.`)}>Desativar</button>
+                        : <button className="btn" onClick={() => run(() => saveUser({ active: true }, u.id), `${u.name} reativado.`)}>Reativar</button>)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/* ---- Registros ------------------------------------------------------------------- */
+const ACTION_LABEL: Record<string, string> = {
+  login: 'Entrou', login_falhou: 'Login recusado', logout: 'Saiu', cadastro: 'Cadastro',
+  senha_trocada: 'Trocou a própria senha', senha_recusada: 'Senha atual incorreta',
+  tela_abriu: 'Abriu a tela ao vivo', tela_saiu: 'Fechou a tela ao vivo', tela: 'Tela ao vivo',
+  controle_assumido: 'Assumiu o controle', controle_liberado: 'Devolveu o controle', controle_recusado: 'Controle recusado',
+  suporte_autorizado: 'Autorizou o suporte', suporte_autorizado_em_nome: 'Suporte autorizado em nome do cliente',
+  suporte_encerrado: 'Encerrou o suporte',
+}
+
+/** "2026-12-09" do campo de data -> segundos (início ou fim do dia, no horário local). */
+const dayToEpoch = (day: string, end = false) => (day ? new Date(`${day}T${end ? '23:59:59' : '00:00:00'}`).getTime() / 1000 : null)
+
+export function AuditPage() {
+  const users = usePoll<UserRow[]>('/api/users', 60000).data ?? []
+  const clients = usePoll<ClientRow[]>('/api/clients', 60000).data ?? []
+  const machines = usePoll<MachineList>('/api/machines', 60000).data?.machines ?? []
+  const [userId, setUserId] = useState('')
+  const [clientId, setClientId] = useState('')
+  const [machineId, setMachineId] = useState('')
+  const [since, setSince] = useState('')
+  const [until, setUntil] = useState('')
+  const params = new URLSearchParams({ limit: '500' })
+  if (userId) params.set('user_id', userId)
+  if (clientId) params.set('client_id', clientId)
+  if (machineId) params.set('machine_id', machineId)
+  const s = dayToEpoch(since)
+  const u = dayToEpoch(until, true)
+  if (s !== null) params.set('since', String(s))
+  if (u !== null) params.set('until', String(u))
+  const { data, error } = usePoll<AuditRow[]>(`/api/audit?${params}`, 15000)
+  const machineName = (id: number | null) => (id === null ? '' : machines.find((m) => m.id === id)?.name ?? `Máquina ${id}`)
+  const clientName = (id: number | null) => (id === null ? '' : clients.find((c) => c.id === id)?.name ?? '')
+
+  return (
+    <div className="stack">
+      <PageHead title="Registros" sub="Quem fez o quê e quando: entradas, cadastro, autorizações de suporte e controle da tela. Os mais recentes primeiro." />
+      <div className="filters" role="search" aria-label="Filtrar registros">
+        <label className="field">Pessoa
+          <select value={userId} onChange={(e) => setUserId(e.target.value)}>
+            <option value="">Todas</option>
+            {users.map((x) => <option key={x.id} value={String(x.id)}>{x.name} ({x.username})</option>)}
+          </select>
+        </label>
+        <label className="field">Cliente
+          <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
+            <option value="">Todos</option>
+            {clients.map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+          </select>
+        </label>
+        <label className="field">Máquina
+          <select value={machineId} onChange={(e) => setMachineId(e.target.value)}>
+            <option value="">Todas</option>
+            {machines.map((m) => <option key={m.id} value={String(m.id)}>{m.name}</option>)}
+          </select>
+        </label>
+        <label className="field">De<input type="date" value={since} onChange={(e) => setSince(e.target.value)} /></label>
+        <label className="field">Até<input type="date" value={until} onChange={(e) => setUntil(e.target.value)} /></label>
+      </div>
+      {error && !data && <Errors list={[`Não consegui carregar os registros. ${error}`]} />}
+      <div className="panel">
+        {!data && !error && <p className="muted">Carregando…</p>}
+        {data && data.length === 0 && <p className="muted" style={{ margin: 0 }}>Nenhum registro neste filtro.</p>}
+        {data && data.length > 0 && (
+          <div className="table-wrap">
+            <table className="audit">
+              <thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Máquina</th><th>Cliente</th><th>Detalhe</th><th>IP</th></tr></thead>
+              <tbody>
+                {data.map((r, i) => (
+                  <tr key={`${r.time}-${i}`} className={r.highlight ? 'highlight' : ''}>
+                    <td className="num nowrap">{dateTime(r.time)}</td>
+                    <td>{r.user_name ?? <span className="muted">sistema</span>}{r.role && <span className="muted"> · {ROLE_LABEL[r.role as Role] ?? r.role}</span>}</td>
+                    <td>{r.highlight && <AlertTriangle size={14} aria-label="Destacado" />} {ACTION_LABEL[r.action] ?? r.action}</td>
+                    <td>{machineName(r.machine_id)}</td>
+                    <td>{clientName(r.client_id)}</td>
+                    <td className="detail">{r.detail}</td>
+                    <td className="num">{r.ip}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {data && data.length === 500 && <p className="muted small">Mostrando os 500 mais recentes. Use os filtros para ver mais antigos.</p>}
+      </div>
+    </div>
+  )
+}
+
+/* ---- Minha conta ----------------------------------------------------------------- */
+export function MyAccountPage({ me }: { me: Me }) {
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
+  const [errors, setErrors] = useState<string[]>([])
+  const [done, setDone] = useState('')
+  const [busy, setBusy] = useState(false)
+  const minimo = me.role === 'mae' ? 12 : 8
+
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault()
+    setDone('')
+    const problems: string[] = []
+    if (!current) problems.push('Informe a senha atual.')
+    if (next.length < minimo) problems.push(`A senha nova precisa ter pelo menos ${minimo} caracteres.`)
+    if (next !== again) problems.push('A confirmação não é igual à senha nova.')
+    setErrors(problems)
+    if (problems.length) return
+    setBusy(true)
+    try {
+      await changeMyPassword(current, next)
+      setCurrent(''); setNext(''); setAgain('')
+      setDone('Senha trocada. Este aparelho continua conectado; os outros saíram.')
+    } catch (e) {
+      setErrors(messages(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="stack narrow">
+      <PageHead title="Minha conta" sub={`${me.name} · ${ROLE_LABEL[me.role]}${me.client_name ? ` · ${me.client_name}` : ''} · login ${me.username}`} />
+      <Errors list={errors} />
+      <Done text={done} />
+      <form className="panel inline-form" onSubmit={submit} noValidate aria-label="Trocar a senha">
+        <h3 style={{ margin: 0 }}>Trocar a senha</h3>
+        <label className="field">Senha atual
+          <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+        </label>
+        <label className="field">Senha nova
+          <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+          <span className="field-hint">Pelo menos {minimo} caracteres.</span>
+        </label>
+        <label className="field">Repita a senha nova
+          <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+        </label>
+        <div className="form-actions">
+          <button type="submit" className="btn primary" disabled={busy}><KeyRound size={16} aria-hidden="true" />{busy ? 'Trocando…' : 'Trocar a senha'}</button>
+        </div>
+      </form>
+      {me.role === 'mae' && <p className="muted small">O 2º fator da conta mãe é trocado pelo comando do servidor (<code>resetar-2fa</code>).</p>}
+    </div>
+  )
+}

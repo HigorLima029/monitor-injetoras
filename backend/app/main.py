@@ -656,7 +656,7 @@ def _confirm_identity(request: Request, acc, user: User, m: Machine, password: s
     if not ok:
         acc.log("controle_recusado", user, machine_id=m.id, client_id=m.client_id, ip=ip,
                 detail="confirmação de identidade falhou")
-        raise HTTPException(401, SENHA_OU_CODIGO)
+        raise HTTPException(403, SENHA_OU_CODIGO)  # 401 = sem sessão; senha errada aqui não desloga
     st.limiter.release(user.username, ip)
 
 

@@ -75,7 +75,6 @@ export interface ClientRow {
  * clear_* apaga a senha guardada. vnc_enabled null = padrão do tipo.
  */
 export type MachineInput = Partial<Omit<Machine, 'id' | 'status' | 'has_view_password' | 'has_control_password' | 'profile' | 'opcua_url' | 'vnc_enabled' | 'client_name' | 'vnc' | 'vnc_sem_senha'>> & {
-  client?: string
   vnc_enabled?: boolean | null
   vnc_view_password?: string
   vnc_control_password?: string
@@ -330,3 +329,34 @@ export function useLive(machineId: number | null, asClient = false) {
 export function num(v: number | string | null | undefined): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
+
+/* ---- conta mãe: clientes, usuários e registros ---------------------------------- */
+export interface UserRow {
+  id: number
+  username: string
+  name: string
+  role: 'mae' | 'tecnico' | 'cliente'
+  client_id: number | null
+  client_name: string
+  active: boolean
+  has_totp: boolean
+}
+
+export interface AuditRow {
+  time: number
+  user_name: string | null
+  role: string | null
+  client_id: number | null
+  action: string
+  machine_id: number | null
+  ip: string
+  detail: string | null
+  highlight: boolean
+}
+
+export const saveClient = (body: { name?: string; active?: boolean }, id?: number) =>
+  id === undefined ? send<ClientRow>('POST', '/api/clients', body) : send<ClientRow>('PUT', `/api/clients/${id}`, body)
+export const saveUser = (body: Partial<Omit<UserRow, 'id' | 'client_name' | 'has_totp'>> & { password?: string }, id?: number) =>
+  id === undefined ? send<UserRow>('POST', '/api/users', body) : send<UserRow>('PUT', `/api/users/${id}`, body)
+export const resetPassword = (id: number, password: string) => send<void>('POST', `/api/users/${id}/password`, { password })
+export const changeMyPassword = (current: string, next: string) => send<void>('POST', '/api/me/password', { current, new: next })
