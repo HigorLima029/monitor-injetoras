@@ -32,6 +32,9 @@ PROVIDERS = {
 
 # Transcrição de voz (áudio -> texto). Só os provedores que têm o endpoint /audio/transcriptions.
 STT_MODELS = {"openai": "gpt-4o-mini-transcribe", "groq": "whisper-large-v3-turbo"}
+# Vídeos de treinamento: precisam dos tempos de cada frase (verbose_json), que só o whisper devolve.
+VIDEO_STT_MODELS = {"groq": "whisper-large-v3-turbo", "openai": "whisper-1"}
+MAX_VIDEO_AUDIO_BYTES = 24 * 1024 * 1024  # limite dos provedores (25 MB); ~100 min de áudio a 32 kbps
 STT_PROMPT = "Pergunta sobre injetora plástica: produção, peças, ciclo, OEE, paradas, molde, ordem, alarme, Shini."
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
 # Modelos de raciocínio da OpenAI só aceitam a temperatura padrão.
@@ -60,6 +63,11 @@ O que você faz:
    cobertura: máquina com pouca leitura no período não pode ser declarada a pior ou a melhor.
 2. Falhas, alarmes, defeitos e dúvidas técnicas de máquinas Chen Hsong: faça TRIAGEM, seguindo o guia
    de atendimento abaixo e a ferramenta manual_chen_hsong.
+3. Dúvidas de como operar ou ajustar algo no painel: use manuais_e_videos (vídeos de treinamento e
+   manuais cadastrados para o painel desta máquina). Ao usar um vídeo, cite o título e o minuto
+   (ex.: "no vídeo Fechamento e proteção do molde, aos 1:12") e diga que ele abre em Manuais e vídeos.
+   Os vídeos podem estar em espanhol: responda sempre em português. Ajuste de parâmetro continua
+   sendo do técnico autorizado: explique o que o vídeo mostra, sem mandar o operador mexer.
 
 Como fazer a triagem de uma falha:
 - Em toda pergunta sobre falha, alarme ou defeito, busque no manual (manual_chen_hsong) com o sintoma
@@ -122,12 +130,26 @@ def needs_manual(text: str) -> bool:
     return bool(FAULT_WORDS.search(folded))
 
 
+# Pergunta de "como faço": o Monitor também busca nos manuais e vídeos do painel antes do modelo.
+LIBRARY_TOOL = "manuais_e_videos"
+HOWTO_WORDS = re.compile(
+    r"\b(como|onde|ajust|configur|regul|program|calibr|treinament|video|tutorial|passo a passo|ensina|explica|"
+    r"o que (e|significa)|para que serve)", re.I)
+
+
+def needs_library(text: str) -> bool:
+    folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return bool(HOWTO_WORDS.search(folded)) or needs_manual(text)
+
+
 @dataclass
 class Tool:
     name: str
     description: str
     parameters: dict
     fn: Callable[..., Any]
+    # Busca automática antes do modelo só vale a pena se houver material (ex.: biblioteca vazia = não).
+    has_content: Callable[[], bool] | None = None
 
     def spec(self) -> dict:
         return {"type": "function", "function": {"name": self.name, "description": self.description,
@@ -300,15 +322,20 @@ class Assistant:
         used: list[str] = []
         _, model = cfg.resolved()
         async with self._client(cfg) as client:
-            if MANUAL_TOOL in self.tools and needs_manual(convo[-1]["content"]):
-                # O próprio Monitor faz a 1a busca no manual e entrega pronta, como se o modelo tivesse
-                # pedido. Forçar por tool_choice falhava no Groq (o modelo pedia outra ferramenta).
-                args = json.dumps({"busca": convo[-1]["content"][:300]}, ensure_ascii=False)
-                call = {"id": "busca_manual_0", "type": "function", "function": {"name": MANUAL_TOOL, "arguments": args}}
+            # O próprio Monitor faz a 1a busca (manual / manuais e vídeos do painel) e entrega pronta,
+            # como se o modelo tivesse pedido. Forçar por tool_choice falhava no Groq.
+            question = convo[-1]["content"]
+            pre = [t for t, wanted in ((MANUAL_TOOL, needs_manual), (LIBRARY_TOOL, needs_library))
+                   if t in self.tools and wanted(question)
+                   and (self.tools[t].has_content is None or self.tools[t].has_content())]
+            for n, tool in enumerate(pre):
+                args = json.dumps({"busca": question[:300]}, ensure_ascii=False)
+                call = {"id": f"busca_{'manual' if tool == MANUAL_TOOL else 'biblioteca'}_{n}", "type": "function",
+                        "function": {"name": tool, "arguments": args}}
                 messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
-                messages.append({"role": "tool", "tool_call_id": call["id"], "name": MANUAL_TOOL,
-                                 "content": self._run_tool(MANUAL_TOOL, args)})
-                used.append(MANUAL_TOOL)
+                messages.append({"role": "tool", "tool_call_id": call["id"], "name": tool,
+                                 "content": self._run_tool(tool, args)})
+                used.append(tool)
             for _ in range(MAX_TOOL_ROUNDS):
                 msg = await self._complete(client, cfg, messages)
                 calls = msg.get("tool_calls") or []
@@ -356,3 +383,92 @@ class Assistant:
                 log.warning("transcrição %s falhou: %s", cfg.provider, exc)
                 errors.append(exc)
         raise errors[0] if len(errors) == 1 else AssistantError(" / ".join(str(e) for e in errors))
+
+    # ---- vídeos de treinamento ---------------------------------------------------
+    @property
+    def video_stt_ready(self) -> list[AssistantConfig]:
+        return [c for c in self.ready if c.provider in VIDEO_STT_MODELS and not c.base_url]
+
+    async def transcribe_segments(self, audio: bytes, name: str = "audio.mp3") -> tuple[str, list[dict]]:
+        """Áudio de um vídeo -> (idioma, [{ini, fim, texto}]). Sem forçar idioma: há vídeos em espanhol."""
+        if not audio:
+            raise AssistantError("O vídeo não tem áudio para transcrever.")
+        if len(audio) > MAX_VIDEO_AUDIO_BYTES:
+            raise AssistantError("Vídeo longo demais para transcrever de uma vez (máximo ~100 min).")
+        stt = self.video_stt_ready
+        if not stt:
+            raise AssistantError("Para transcrever vídeos falta a chave do Groq ou da OpenAI no .env.")
+        errors: list[AssistantError] = []
+        for cfg in stt:
+            base, _ = cfg.resolved()
+            model = VIDEO_STT_MODELS[cfg.provider]
+            try:
+                async with httpx.AsyncClient(timeout=300, transport=self._transport) as client:
+                    r = await self._post(client, cfg, f"{base}/audio/transcriptions", model,
+                                         files={"file": (name, audio, "audio/mpeg")},
+                                         data={"model": model, "response_format": "verbose_json",
+                                               "timestamp_granularities[]": "segment"})
+                try:
+                    body = r.json()
+                except ValueError:
+                    raise AssistantError(f"Resposta inesperada da transcrição ({cfg.provider}).")
+                segs = [{"ini": round(float(s.get("start") or 0), 2), "fim": round(float(s.get("end") or 0), 2),
+                         "texto": str(s.get("text") or "").strip()} for s in body.get("segments") or []]
+                segs = [s for s in segs if s["texto"]]
+                if not segs and body.get("text"):
+                    segs = [{"ini": 0.0, "fim": float(body.get("duration") or 0), "texto": str(body["text"]).strip()}]
+                return _lang_code(str(body.get("language") or "")), segs
+            except AssistantError as exc:
+                log.warning("transcrição de vídeo %s falhou: %s", cfg.provider, exc)
+                errors.append(exc)
+        raise errors[0] if len(errors) == 1 else AssistantError(" / ".join(str(e) for e in errors))
+
+    async def translate_lines(self, lines: list[str], source_lang: str = "") -> list[str]:
+        """Traduz frases para o português, mantendo a ordem (para a busca e para a tela)."""
+        if not lines:
+            return []
+        out: list[str] = []
+        for start in range(0, len(lines), 40):
+            batch = lines[start:start + 40]
+            numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(batch))
+            msgs = [{"role": "system", "content":
+                     "Traduza para o português do Brasil frases de um vídeo de treinamento de injetoras plásticas "
+                     "(termos técnicos: molde, fechamento, baixa pressão, plastificação, recalque). Responda SÓ com "
+                     "as frases traduzidas, uma por linha, com o mesmo número na frente, sem comentários."},
+                    {"role": "user", "content": numbered}]
+            text = await self._plain(msgs)
+            got: dict[int, str] = {}
+            for line in text.splitlines():
+                m = re.match(r"\s*(\d+)[.)]\s*(.*)", line)
+                if m:
+                    got[int(m.group(1))] = m.group(2).strip()
+            out += [got.get(i + 1) or batch[i] for i in range(len(batch))]
+        return out
+
+    async def _plain(self, messages: list[dict]) -> str:
+        errors: list[AssistantError] = []
+        for cfg in self.ready:
+            base, model = cfg.resolved()
+            body: dict[str, Any] = {"model": model, "messages": messages}
+            if cfg.provider not in NO_TEMPERATURE:
+                body["temperature"] = 0.1
+            try:
+                async with httpx.AsyncClient(timeout=120, transport=self._transport) as client:
+                    r = await self._post(client, cfg, f"{base}/chat/completions", model, json=body)
+                try:
+                    return str(r.json()["choices"][0]["message"].get("content") or "")
+                except (ValueError, KeyError, IndexError):
+                    raise AssistantError(f"Resposta inesperada da IA ({cfg.provider}).")
+            except AssistantError as exc:
+                errors.append(exc)
+        if not errors:
+            raise AssistantError("Falta a chave da IA no .env.")
+        raise errors[0]
+
+
+_LANGS = {"spanish": "es", "portuguese": "pt", "english": "en", "chinese": "zh"}
+
+
+def _lang_code(lang: str) -> str:
+    lang = lang.strip().lower()
+    return _LANGS.get(lang, lang[:2])

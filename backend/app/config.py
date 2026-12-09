@@ -100,6 +100,9 @@ class Settings:
     ia_tts_voice: str = os.getenv("IA_TTS_VOICE", "pt-BR-FranciscaNeural").strip()
     # Manuais e catálogos Chen Hsong em .txt/.md para a Senhora Chen (fora do git: repositório público).
     conhecimento_dir: str = _path(os.getenv("CONHECIMENTO_DIR", "data/conhecimento"))
+    # Manuais e vídeos de cada painel (CHY, B&R...). Na hospedagem: um disco que não some no deploy.
+    biblioteca_dir: str = _path(os.getenv("BIBLIOTECA_DIR", "data/biblioteca"))
+    biblioteca_max_mb: int = int(os.getenv("BIBLIOTECA_MAX_MB", "1024"))
     auvo_api_key: str = os.getenv("AUVO_API_KEY", "").strip()
     auvo_api_token: str = os.getenv("AUVO_API_TOKEN", "").strip()
     auvo_base_url: str = os.getenv("AUVO_BASE_URL", "https://api.auvo.com.br/v2").strip().rstrip("/")
