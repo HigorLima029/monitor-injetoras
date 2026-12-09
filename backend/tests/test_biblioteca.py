@@ -141,6 +141,7 @@ def test_senhora_chen_cita_o_video_do_painel(api, video):
     out = json.loads(pre["content"])
     assert out["painel"] == "CHY" and out["trechos"][0]["minuto"] == "1:12"
     assert "segurança do molde" in out["trechos"][0]["trecho"]  # busca no texto traduzido
+    assert "1:12 Este é o ponto" in out["trechos"][0]["trecho"]  # cada frase com o seu minuto
     assert data["fontes"] == [{"familia": "chy", "id": item["id"], "titulo": "Proteção do molde", "tipo": "video",
                                "minuto": "1:12", "segundos": 72, "pagina": None}]
     system = fake.chat[0]["messages"][0]["content"]
@@ -213,3 +214,17 @@ def test_legendas_e_tempos():
     assert segs[1]["fim"] == 90.0
     assert library.tempo(72) == "1:12" and library.tempo(3725) == "1:02:05"
     assert library.slug("Proteção do molde!") == "protecao-do-molde"
+
+
+def test_minuto_e_o_da_frase_que_responde(tmp_path):
+    lib_ = library.Library(str(tmp_path))
+    item = lib_.new_item("chy", "v.mp4", "Segurança")
+    item["transcricao"] = [{"ini": 0.0, "fim": 2, "texto": "Agora vai"},
+                           {"ini": 3.0, "fim": 5, "texto": "vamos entrar na tela de fechamento"},
+                           {"ini": 30.0, "fim": 33, "texto": "regular a menor pressão que a máquina permitir"}]
+    lib_.save(item)
+    hit = lib_.search("por que regular a menor pressão?", ["chy"])[0]
+    assert hit["minuto"] == "0:30" and hit["segundos"] == 30
+    hits = [{**hit}]
+    src = main._sources("No vídeo Segurança, aos 0:03, ele entra na tela de fechamento.", hits)
+    assert src[0]["minuto"] == "0:03" and src[0]["segundos"] == 3  # o minuto que ela citou

@@ -537,6 +537,7 @@ def _tool_biblioteca(busca: str = "") -> dict:
     hits = _LIB_HITS.get()
     if hits is not None:
         hits += achados
+    achados = [{k: v for k, v in h.items() if k != "minutos_do_trecho"} for h in achados]
     if not achados:
         cat = _lib().catalog(fams)
         return {"resultado": f"nada encontrado nos manuais e vídeos do painel {FAMILIAS[fam]} para essa busca",
@@ -552,17 +553,24 @@ def _lib_has_text() -> bool:
     return any(i.get("transcricao") or i.get("texto_paginas") for i in _lib().items(fams))
 
 
+_MINUTO = re.compile(r"\b(\d{1,2}:\d{2})\b")
+
+
 def _sources(reply: str, hits: list[dict]) -> list[dict]:
-    """Vídeos/manuais citados na resposta (pelo título), um por arquivo: o trecho do minuto citado."""
+    """Vídeos/manuais citados na resposta (pelo título), um por arquivo, no minuto que ela citou."""
     text = lib._fold(reply)
+    cited_minutes = _MINUTO.findall(reply)
     chosen: dict[tuple, dict] = {}
     for h in hits:
         if lib._fold(h["titulo"]) not in text:
             continue
         key = (h["familia"], h["id"])
-        cites_minute = bool(h.get("minuto")) and h["minuto"] in reply
-        if key not in chosen or (cites_minute and not chosen[key]["_m"]):
-            chosen[key] = {**h, "_m": cites_minute}
+        minutes = h.get("minutos_do_trecho") or {}
+        said = next((m for m in cited_minutes if m in minutes), None)
+        if said:
+            h = {**h, "minuto": said, "segundos": minutes[said]}
+        if key not in chosen or (said and not chosen[key]["_m"]):
+            chosen[key] = {**h, "_m": bool(said)}
     keep = ("familia", "id", "titulo", "tipo", "minuto", "segundos", "pagina")
     return [{k: h.get(k) for k in keep} for h in chosen.values()][:3]
 
