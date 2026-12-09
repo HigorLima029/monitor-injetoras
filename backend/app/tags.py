@@ -154,6 +154,10 @@ def alarm_label(tag: str) -> str:
     ino = ino_alarm_label(tag)  # painéis ESTO/Inovance: WarnIno<HEX>
     if ino is not None:
         return ino
+    from .em63 import br_alarm_label  # import tardio: em63 importa este módulo indiretamente
+    br = br_alarm_label(tag)
+    if br is not None:
+        return br
     if tag.startswith("WarnAds"):  # painéis Beckhoff: WarnAds<ID>
         try:
             alarm_id = int(tag[len("WarnAds"):])

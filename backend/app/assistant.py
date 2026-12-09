@@ -209,6 +209,11 @@ class AssistantError(Exception):
     """Erro que pode ser mostrado ao usuário (sem dados sensíveis)."""
 
 
+class ToolCallFailed(AssistantError):
+    """O provedor recusou a chamada de ferramenta que o próprio modelo gerou (Groq: tool_use_failed).
+    Acontece de vez em quando com o mesmo pedido; tentar de novo costuma resolver."""
+
+
 def _to_json(value: Any) -> str:
     text = json.dumps(value, ensure_ascii=False, default=str)
     if len(text) > MAX_TOOL_CHARS:
@@ -254,6 +259,9 @@ class Assistant:
         if r.status_code == 404 or (r.status_code == 400 and "model" in r.text.lower()):
             log.warning("IA %s respondeu %s: %s", name, r.status_code, r.text[:500])
             raise AssistantError(f"O modelo {model} não está disponível no {name}. Ajuste IA_MODEL no .env.")
+        if r.status_code == 400 and "tool_use_failed" in r.text:
+            log.warning("IA %s gerou uma chamada de ferramenta inválida: %s", name, r.text[:500])
+            raise ToolCallFailed(f"A IA ({name}) se atrapalhou ao consultar os dados. Pergunte de novo.")
         if r.status_code >= 400:
             log.warning("IA %s respondeu %s: %s", name, r.status_code, r.text[:500])
             raise AssistantError(f"A IA ({name}) respondeu com erro {r.status_code}. Detalhes no log do Monitor.")
@@ -279,6 +287,16 @@ class Assistant:
             return r.json()["choices"][0]["message"]
         except (ValueError, KeyError, IndexError):
             raise AssistantError(f"Resposta inesperada da IA ({cfg.provider}).")
+
+    async def _complete_retry(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict]) -> dict:
+        """Chamada de ferramenta malformada é aleatória: tenta mais 2 vezes antes de desistir."""
+        for attempt in range(3):
+            try:
+                return await self._complete(client, cfg, messages)
+            except ToolCallFailed:
+                if attempt == 2:
+                    raise
+        raise AssertionError("inalcançável")
 
     def _run_tool(self, name: str, raw_args: str) -> str:
         tool = self.tools.get(name)
@@ -339,7 +357,7 @@ class Assistant:
                                  "content": self._run_tool(tool, args)})
                 used.append(tool)
             for _ in range(MAX_TOOL_ROUNDS):
-                msg = await self._complete(client, cfg, messages)
+                msg = await self._complete_retry(client, cfg, messages)
                 calls = msg.get("tool_calls") or []
                 if not calls:
                     text = (msg.get("content") or "").strip()

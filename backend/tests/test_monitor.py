@@ -332,3 +332,35 @@ def test_close_lento_fecha_o_socket(monkeypatch, make):
         assert cli.socket_closed == 1 and src._client is None
 
     asyncio.run(run())
+
+
+def test_alarmes_do_painel_br_immdata():
+    """SPEED208: AlarmCodeList/ActAlarmText viram alarmes WarnBr<código> com o texto do painel."""
+    from app.em63 import Em63Source
+    from app.tags import alarm_label
+    from tests import fake_br
+
+    async def run():
+        server, nodes = await fake_br.start_immdata(4854)
+        try:
+            src = Em63Source("opc.tcp://127.0.0.1:4854")
+            await src.connect()
+            tags = await src.list_tags()
+            col = Collector(src, Storage(":memory:"), poll_seconds=0.1, full_poll_seconds=999)
+            col.tags = tags
+            await col.poll_once()
+            assert not col.active_alarms
+            await nodes["AlarmCodeList"].write_value([23] + [0] * 49)
+            await nodes["ActAlarmText"].write_value(["23 2026-12-09 02:24:33 Molde Fechado"] + ["0"] * 49)
+            await col.poll_once()
+            assert col.active_alarms == {"WarnBr23"}
+            assert alarm_label("WarnBr23") == "Molde Fechado (alarme 23)"
+            assert "WarnBr23" in await src.list_tags()
+            await nodes["AlarmCodeList"].write_value([0] * 50)
+            await col.poll_once()
+            assert not col.active_alarms  # alarme saiu
+            await src.close()
+        finally:
+            await server.stop()
+
+    asyncio.run(run())
