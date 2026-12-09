@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import re
 import shutil
 import tempfile
 import time
@@ -699,22 +700,33 @@ async def _run(*cmd: str) -> tuple[int, bytes, bytes]:
     return proc.returncode or 0, out, err
 
 
+def _ffmpeg() -> str | None:
+    """ffmpeg do sistema ou o que vem com o pacote imageio-ffmpeg (sem precisar do apt)."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # pacote ausente ou sem binário para esta plataforma
+        return None
+
+
+_DURATION = re.compile(rb"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
 async def _extract_audio(video: Path) -> tuple[bytes, float | None]:
     """Áudio mono 16 kHz / 32 kbps em mp3: ~240 KB por minuto, cabe no limite de 25 MB do Groq."""
-    if not shutil.which("ffmpeg"):
-        raise AssistantError("O servidor não tem o ffmpeg instalado (precisa dele para tirar o áudio do vídeo).")
-    duration = None
-    if shutil.which("ffprobe"):
-        code, out, _ = await _run("ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                  "-of", "default=nw=1:nk=1", str(video))
-        try:
-            duration = round(float(out.decode().strip()), 1) if code == 0 else None
-        except ValueError:
-            duration = None
+    exe = _ffmpeg()
+    if not exe:
+        raise AssistantError("O servidor não tem o ffmpeg (precisa dele para tirar o áudio do vídeo). "
+                             "Rode de novo o ./run.sh para instalar as dependências.")
     with tempfile.TemporaryDirectory() as tmp:
         dst = Path(tmp) / "audio.mp3"
-        code, _, err = await _run("ffmpeg", "-v", "error", "-y", "-i", str(video), "-vn", "-ac", "1",
+        code, _, err = await _run(exe, "-hide_banner", "-y", "-i", str(video), "-vn", "-ac", "1",
                                   "-ar", "16000", "-b:a", "32k", str(dst))
+        m = _DURATION.search(err)
+        duration = round(int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), 1) if m else None
         if code != 0 or not dst.is_file():
             log.warning("ffmpeg falhou: %s", err.decode(errors="replace")[-400:])
             raise AssistantError("Não consegui tirar o áudio do vídeo (arquivo sem áudio ou corrompido).")

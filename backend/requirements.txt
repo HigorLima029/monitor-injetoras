@@ -5,6 +5,7 @@ pyads==3.6.0
 openpyxl==3.1.5
 reportlab==5.0.1
 pypdf==6.1.1
+imageio-ffmpeg==0.8.2
 # testes
 pytest==9.1.1
 httpx==0.28.1
