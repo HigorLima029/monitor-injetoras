@@ -7,9 +7,6 @@ import pytest
 
 from app.auvo_store import AuvoStore, AuvoSync, from_api
 
-ETAPA_B = "Etapa B da junção com a main: esta tela ainda usa a máquina aberta; volta adaptada ao login"
-
-
 def _task(i, day, **kw):
     t = {"taskID": i, "creationDate": f"2026-11-{day:02d}T08:00:00", "taskDate": f"2026-11-{day:02d}T09:00:00",
          "taskTypeDescription": "GARANTIA", "userToName": "Gustavo", "customerId": 10,
@@ -80,26 +77,24 @@ def test_filtros_e_opcoes(store):
 
 
 @pytest.fixture
-def client(tmp_path):
-    from fastapi.testclient import TestClient
-
+def client(tmp_path, monkeypatch, accounts, client_as):
+    """Conta mãe logada; a integração usa um Auvo falso."""
     from app import main
     from app.machines import MachineStore
-    from app.manager import MachineManager
+    from app.manager import Fleet
 
-    cfg = SimpleNamespace(machines_dir=str(tmp_path / "m"), poll_seconds=0.05, full_poll_seconds=0.2,
-                          retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
-                          vnc_audit_path=None, ads_local_net_id="")
-    main.app.state.manager = MachineManager(MachineStore(str(tmp_path / "c.db")), cfg)
+    cfg = SimpleNamespace(machines_dir=str(tmp_path / "m"), poll_seconds=1, full_poll_seconds=60,
+                          retention_days=7, vnc_control_timeout=300, ads_local_net_id="")
+    monkeypatch.setattr(main.app.state, "fleet", Fleet(MachineStore(str(tmp_path / "c.db")), cfg), raising=False)
     st = AuvoStore(str(tmp_path / "auvo.db"))
-    main.app.state.auvo = AuvoSync(FakeClient([_task(1, 5), _task(2, 6, report="=SOMA(A1)")]), st,
-                                   today=lambda: date(2026, 11, 25))
-    with TestClient(main.app) as c:
-        yield c
+    monkeypatch.setattr(main.app.state, "auvo", AuvoSync(FakeClient([_task(1, 5), _task(2, 6, report="=SOMA(A1)")]), st,
+                                                         today=lambda: date(2026, 11, 25)), raising=False)
+    c = client_as("mae")
+    c.extra = client_as
+    yield c
     st.close()
 
 
-@pytest.mark.skip(reason=ETAPA_B)
 def test_rotas(client):
     assert client.post("/api/auvo/sync", params={"days": 60}).json()["tasks"] == 2
     st = client.get("/api/auvo/status").json()
@@ -109,7 +104,6 @@ def test_rotas(client):
     assert client.get("/api/auvo/tasks", params={"start": "2026-11-30", "end": "2026-11-01"}).status_code == 422
 
 
-@pytest.mark.skip(reason=ETAPA_B)
 def test_exporta_excel_e_csv_protegendo_formula(client):
     from openpyxl import load_workbook
     client.post("/api/auvo/sync", params={"days": 60})
@@ -122,14 +116,21 @@ def test_exporta_excel_e_csv_protegendo_formula(client):
     assert csv.splitlines()[0].startswith("Código;Data cadastro tarefa;Data;Tipo da tarefa")
 
 
-@pytest.mark.skip(reason=ETAPA_B)
-def test_desligado_sem_chave():
-    from fastapi.testclient import TestClient
+def test_so_a_equipe(client, accounts):
+    tec = client.extra("tecnico")
+    assert tec.get("/api/auvo/status").status_code == 200
+    cid = accounts.add_client("ABC").id
+    cli = client.extra("cliente", cid)
+    for r in (cli.get("/api/auvo/status"), cli.post("/api/auvo/sync"), cli.get("/api/auvo/tasks"),
+              cli.get("/api/auvo/export")):
+        assert r.status_code == 403
+
+
+def test_desligado_sem_chave(client, monkeypatch):
     from app import main
-    main.app.state.auvo = None
-    c = TestClient(main.app)  # sem lifespan: só as rotas
-    assert c.get("/api/auvo/status").json()["enabled"] is False
-    assert c.get("/api/auvo/tasks").status_code == 503
+    monkeypatch.setattr(main.app.state, "auvo", None)
+    assert client.get("/api/auvo/status").json()["enabled"] is False
+    assert client.get("/api/auvo/tasks").status_code == 503
 
 
 def test_excel_aceita_texto_com_caractere_de_controle():

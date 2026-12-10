@@ -27,6 +27,8 @@ from .assistant import Assistant, AssistantError, Tool, build_configs
 from .knowledge import KnowledgeBase
 from .library import FAMILIAS, Library, familia_da_maquina
 from .tts import TTSError, stream as tts_stream, synthesize
+from .auvo import AuvoClient
+from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
@@ -59,6 +61,21 @@ def build_fleet() -> Fleet:
     return Fleet(store, settings, accounts)
 
 
+def build_auvo() -> AuvoSync | None:
+    """Integração com o Auvo só liga com AUVO_API_KEY e AUVO_API_TOKEN no .env."""
+    if not (settings.auvo_api_key and settings.auvo_api_token):
+        return None
+    client = AuvoClient(settings.auvo_api_key, settings.auvo_api_token, settings.auvo_base_url)
+    Path(settings.auvo_db_path).parent.mkdir(parents=True, exist_ok=True)
+    return AuvoSync(client, AuvoStore(settings.auvo_db_path), backfill_days=settings.auvo_backfill_days)
+
+
+async def _auvo_loop(sync: AuvoSync) -> None:
+    while True:
+        await asyncio.to_thread(sync.run)
+        await asyncio.sleep(max(5, settings.auvo_sync_minutes) * 60)
+
+
 def _client_name(fleet: Fleet, client_id: int | None) -> str:
     if fleet.accounts is None or client_id is None:
         return ""
@@ -79,11 +96,17 @@ async def lifespan(app: FastAPI):
     accounts.session_max = settings.session_max_hours * 3600
     app.state.accounts = accounts
     app.state.auth = auth.AuthState()
+    if not hasattr(app.state, "auvo"):
+        app.state.auvo = build_auvo()
+    auvo_task = (asyncio.create_task(_auvo_loop(app.state.auvo))
+                 if app.state.auvo and settings.auvo_sync_minutes > 0 else None)
     await fleet.start()
     sweeper = asyncio.create_task(auth.sweeper(accounts, app.state.auth.sockets))
     try:
         yield
     finally:
+        if auvo_task:
+            auvo_task.cancel()
         sweeper.cancel()
         await asyncio.gather(sweeper, return_exceptions=True)
         await fleet.stop()
@@ -1368,6 +1391,82 @@ def biblioteca_delete(familia: str, id: str, request: Request, user: User = Depe
     _lib().delete(familia, id)
     _lib_audit(request, user, f"apagou \"{item['titulo']}\" da biblioteca ({FAMILIAS[familia]})")
     return Response(status_code=204)
+
+
+# ---- Auvo: tarefas dos técnicos (só a equipe: conta mãe e técnico) ----------------------------
+_AUVO_OFF = "Integração com o Auvo desligada: coloque AUVO_API_KEY e AUVO_API_TOKEN no .env e reinicie."
+
+
+def _auvo() -> AuvoSync:
+    sync = getattr(app.state, "auvo", None)
+    if sync is None:
+        raise HTTPException(503, _AUVO_OFF)
+    return sync
+
+
+def _auvo_period(start: str | None, end: str | None) -> tuple[str, str]:
+    today = datetime.now().date()
+    try:
+        e = datetime.strptime(end, "%Y-%m-%d").date() if end else today
+        s = datetime.strptime(start, "%Y-%m-%d").date() if start else e - timedelta(days=30)
+    except ValueError:
+        raise HTTPException(422, "datas no formato aaaa-mm-dd")
+    if s > e:
+        raise HTTPException(422, "a data inicial é depois da final")
+    return s.isoformat(), e.isoformat()
+
+
+@app.get("/api/auvo/status")
+def auvo_status(user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    sync = getattr(app.state, "auvo", None)
+    if sync is None:
+        return {"enabled": False, "message": _AUVO_OFF}
+    return sync.status()
+
+
+@app.post("/api/auvo/sync")
+async def auvo_sync(days: int | None = Query(None, ge=1, le=365), user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    out = await asyncio.to_thread(_auvo().run, days, 180)
+    if not out["ok"]:
+        raise HTTPException(409 if "andamento" in out["error"] else 502, f"Falha ao sincronizar com o Auvo: {out['error']}")
+    return out
+
+
+@app.get("/api/auvo/tasks")
+def auvo_tasks(start: str | None = None, end: str | None = None, responsible: str = "", customer: str = "",
+               task_type: str = "", q: str = "", user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    store = _auvo().store
+    s, e = _auvo_period(start, end)
+    rows = store.query(s, e, responsible, customer, task_type, q.strip())
+    return {"start": s, "end": e, "tasks": rows, "options": store.options(s, e)}
+
+
+def _cell(v: str) -> str:
+    """Texto que começa com = + - @ viraria fórmula no Excel: protege com apóstrofo."""
+    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+
+
+@app.get("/api/auvo/export")
+def auvo_export(format: str = "xlsx", start: str | None = None, end: str | None = None, responsible: str = "",
+                customer: str = "", task_type: str = "", q: str = "", user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    if format not in ("csv", "xlsx"):
+        raise HTTPException(422, "formato inválido (use csv ou xlsx)")
+    store = _auvo().store
+    s, e = _auvo_period(start, end)
+    rows = store.query(s, e, responsible, customer, task_type, q.strip(), limit=100000)
+    fmt = lambda v: v.replace("T", " ")[:16] if v else ""  # noqa: E731  2026-11-24T07:43:34 -> 2026-11-24 07:43
+    data = [[r["task_id"], fmt(r["creation_date"]), fmt(r["task_date"])]
+            + [_cell(r[c]) for c in ("task_type", "responsible", "customer", "orientation", "report", "pendency")]
+            for r in rows]
+    cols = ["Código"] + [AUVO_COLUMNS[c][0] for c in AUVO_COLUMNS]
+    table = reports.Table("auvo", cols, data, title="Tarefas Auvo")
+    body = reports.to_csv(table) if format == "csv" else reports.to_xlsx([table])
+    name = f"tarefas_auvo_{s}_a_{e}.{format}"
+    return Response(body, media_type=_MEDIA[format], headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---- moldes: um catálogo por cliente ------------------------------------------------
