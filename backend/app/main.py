@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import admin_api, auth, authz
 from . import oee as oee_calc
+from . import reports
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
@@ -599,6 +600,54 @@ def order_action(id: int, action: str, request: Request, body: OrderMove | None 
         raise HTTPException(409, _msg(exc))
     _order_audit(request, user, "ordem", m, f"{_ORDER_ACTIONS[action]} ordem {o.code} na máquina {m.name}")
     return _order_reply(o)
+
+
+# ---- exportar relatórios (por máquina) -----------------------------------------------------
+_MEDIA = {"csv": "text/csv; charset=utf-8",
+          "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "pdf": "application/pdf"}
+_FORMAT_NAME = {"csv": "CSV", "xlsx": "Excel", "pdf": "PDF"}
+_FULL = ["resumo", "oee", "producao", "motivos", "paradas", "ordens", "parametros", "alarmes"]
+
+
+def _slug(text: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-") or "maquina"
+
+
+@app.get("/api/machines/{id}/export")
+def export(id: int, request: Request, kind: str = "completo", format: str = "xlsx",
+           hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
+    """Baixa um relatório da máquina: um tipo (CSV/Excel/PDF) ou o completo (Excel/PDF).
+    Só dados de produção: nunca endereço, senha ou dado de conexão."""
+    m = _machine_or_404(user, id)
+    c = _c(user, id)
+    if format not in _MEDIA:
+        raise HTTPException(422, "Formato inválido (use csv, xlsx ou pdf).")
+    kinds = _FULL if kind == "completo" else [kind]
+    if any(k not in reports.KINDS for k in kinds):
+        raise HTTPException(404, "Relatório desconhecido.")
+    if kind == "completo" and format == "csv":
+        raise HTTPException(422, "O relatório completo sai em Excel ou PDF; para CSV escolha um relatório.")
+    end = time.time()
+    start = end - hours * 3600
+    client = _client_name(_fleet(), m.client_id)
+    tables = [reports.build(k, c.storage, _fleet().store, m, start, end, _pieces_per_bucket, client_name=client)
+              for k in kinds]
+    period = f"{reports._dt(start)} a {reports._dt(end)}"
+    if format == "csv":
+        body = reports.to_csv(tables[0])
+    elif format == "xlsx":
+        body = reports.to_xlsx(tables)
+    else:
+        body = reports.to_pdf(m.name, f"{client} · {period}" if client else period, tables)
+    titulo = "completo" if kind == "completo" else reports.KINDS[kind]
+    _fleet().accounts.log("relatorio", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
+                          detail=f"baixou o relatório {titulo} da máquina {m.name} ({_FORMAT_NAME[format]}, {period})")
+    name = f"relatorio_{_slug(m.name)}_{kind}_{datetime.fromtimestamp(end):%Y%m%d-%H%M}.{format}"
+    return Response(body, media_type=_MEDIA[format], headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---- histórico de parâmetros (só leitura da máquina) ----------------------------------------
