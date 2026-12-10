@@ -20,7 +20,7 @@ from .config import settings
 from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settings
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
-from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, alarm_label, humanize
+from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -172,6 +172,74 @@ class MachineUpdate(BaseModel):
     clear_vnc_control_password: bool = False
 
 
+# ---- imagem de cada máquina (cards da lista) ------------------------------------
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+IMAGE_MAGIC = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff", "webp": b"RIFF"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def _images_dir() -> Path:
+    return Path(getattr(_fleet().settings, "imagens_dir", "") or "data/imagens")
+
+
+def _image_file(id: int) -> Path | None:
+    folder = _images_dir()
+    for ext in IMAGE_MAGIC:
+        f = folder / f"maquina-{id}.{ext}"
+        if f.is_file():
+            return f
+    return None
+
+
+def _image_version(id: int) -> int | None:
+    f = _image_file(id)
+    return int(f.stat().st_mtime) if f else None
+
+
+def _remove_image(id: int) -> None:
+    folder = _images_dir()
+    for ext in IMAGE_MAGIC:
+        (folder / f"maquina-{id}.{ext}").unlink(missing_ok=True)
+
+
+@app.get("/api/machines/{id}/image")
+def machine_image(id: int, user: User = Depends(auth.current_user)):
+    """Quem vê a máquina vê a imagem (cliente: só as do próprio cliente)."""
+    _machine_or_404(user, id)
+    f = _image_file(id)
+    if f is None:
+        raise HTTPException(404, "Máquina sem imagem")
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.put("/api/machines/{id}/image")
+async def set_machine_image(id: int, request: Request, user: User = Depends(auth.current_user)):
+    """Corpo = a imagem (PNG, JPG ou WebP, até 5 MB). Só a conta mãe."""
+    m = _machine_or_404(user, id)
+    _require(user, "mae")
+    data = await request.body()
+    ext = IMAGE_TYPES.get(request.headers.get("content-type", "").split(";")[0].strip().lower())
+    if ext is None or not data.startswith(IMAGE_MAGIC[ext]) or (ext == "webp" and data[8:12] != b"WEBP"):
+        raise HTTPException(422, "Envie uma imagem PNG, JPG ou WebP.")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Imagem grande demais (máximo 5 MB).")
+    folder = _images_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    _remove_image(id)
+    (folder / f"maquina-{id}.{ext}").write_bytes(data)
+    _audit(request, user, m, f"trocou a imagem da máquina {m.name}")
+    return {"image_v": _image_version(id)}
+
+
+@app.delete("/api/machines/{id}/image", status_code=204)
+def delete_machine_image(id: int, request: Request, user: User = Depends(auth.current_user)):
+    m = _machine_or_404(user, id)
+    _require(user, "mae")
+    _remove_image(id)
+    _audit(request, user, m, f"apagou a imagem da máquina {m.name}")
+    return Response(status_code=204)
+
+
 @app.get("/api/machines")
 def list_machines(client_id: int | None = None, user: User = Depends(auth.current_user)):
     """`client_id=0` = máquinas em preparação (sem cliente)."""
@@ -181,7 +249,7 @@ def list_machines(client_id: int | None = None, user: User = Depends(auth.curren
             continue
         if client_id is not None and (m.client_id or 0) != client_id:
             continue
-        out.append(_machine_view(user, m))
+        out.append({**_machine_view(user, m), "image_v": _image_version(m.id)})
     return {"machines": out}
 
 
@@ -228,6 +296,7 @@ async def delete_machine(id: int, request: Request, user: User = Depends(auth.cu
     m = _machine_or_404(user, id)
     _require(user, "mae")
     fleet.store.delete(id)
+    _remove_image(id)
     _audit(request, user, m, f"apagou a máquina {m.name} ({_client_label(m)})")
     await fleet.remove(id)
     return Response(status_code=204)
@@ -324,12 +393,24 @@ def history(id: int, tags: str = Query(..., description="tags separadas por vír
     return {"since": since, "series": c.storage.history(wanted, since)}
 
 
+def _pieces_per_bucket(storage, since: float, bucket: float) -> list[list[float]]:
+    """Peças por intervalo: usa PieceCount (ciclos x cavidades); onde ainda não há PieceCount
+    (histórico de antes do cadastro de moldes), cai no contador da máquina."""
+    cycles = storage.increments("ProductionCount", since, bucket)
+    pieces = {b: v for b, v in storage.increments(PIECE_TAG, since, bucket, raw=True)}
+    if not pieces:
+        return cycles
+    merged = {b: v for b, v in cycles}
+    merged.update(pieces)
+    return [[b, merged[b]] for b in sorted(merged)]
+
+
 @app.get("/api/machines/{id}/production")
 def production(id: int, hours: float = Query(8, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
     c = _c(user, id)
     since = time.time() - hours * 3600
     bucket = 3600 if hours > 2 else 600
-    per_bucket = c.storage.increments("ProductionCount", since, bucket)
+    per_bucket = _pieces_per_bucket(c.storage, since, bucket)
     bad_bucket = c.storage.increments("BadProduction", since, bucket)
     cycles = c.storage.history(["CycleMonitor"], since, max_points=200)["CycleMonitor"]
     cycle_vals = [v for _, v in cycles if v]

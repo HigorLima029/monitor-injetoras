@@ -8,13 +8,15 @@ from __future__ import annotations
 import re
 
 from .ads_source import ADS_ALARMS
+from .inovance_alarms import ino_alarm_label
 
 # (tag, rótulo, unidade, grupo)
 KPI_TAGS: list[tuple[str, str, str, str]] = [
     ("DeviceOnOff", "Máquina ligada", "", "estado"),
     ("OperatorMode", "Modo de operação", "", "estado"),
     ("ProductionStatus", "Status de produção", "", "estado"),
-    ("ProductionCount", "Peças produzidas", "pç", "producao"),
+    ("ProductionCount", "Ciclos (contador da máquina)", "ciclos", "producao"),
+    ("PieceCount", "Peças produzidas (ciclos x cavidades)", "pç", "producao"),
     ("ProductionGoodCount", "Peças boas", "pç", "producao"),
     ("BadProduction", "Peças ruins", "pç", "producao"),
     ("DefectCount", "Defeitos", "pç", "producao"),
@@ -63,6 +65,8 @@ EXTRA_SETPOINT_TAGS = ["TempZ6", "TempZ7", "TempZ8"]
 EXTRA_ACTUAL_TAGS = ["TempZ6Now", "TempZ7Now", "TempZ8Now"]
 
 # Tags gravadas no histórico (SQLite) a cada leitura.
+PIECE_TAG = "PieceCount"  # calculado pelo Monitor: ciclos x cavidades ativas do molde
+
 HISTORY_TAGS = [t[0] for t in KPI_TAGS] + SETPOINT_TAGS + EXTRA_SETPOINT_TAGS + EXTRA_ACTUAL_TAGS
 
 ALARM_PREFIX = "Warn"
@@ -147,6 +151,13 @@ def humanize(tag: str) -> str:
 
 
 def alarm_label(tag: str) -> str:
+    ino = ino_alarm_label(tag)  # painéis ESTO/Inovance: WarnIno<HEX>
+    if ino is not None:
+        return ino
+    from .em63 import br_alarm_label  # import tardio: em63 importa este módulo indiretamente
+    br = br_alarm_label(tag)
+    if br is not None:
+        return br
     if tag.startswith("WarnAds"):  # painéis Beckhoff: WarnAds<ID>
         try:
             alarm_id = int(tag[len("WarnAds"):])

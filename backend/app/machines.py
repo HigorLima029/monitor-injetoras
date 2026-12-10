@@ -9,11 +9,16 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .molds import MOLD_SCHEMA, MoldMixin
+from .orders import ORDER_SCHEMA, OrderMixin
+from .peripherals import PERIPHERAL_SCHEMA, PeripheralMixin
+from .stops import REASON_SCHEMA, ReasonMixin
+
 log = logging.getLogger(__name__)
 
-KINDS = ("chy", "em63", "ads", "demo")
-_PROFILE = {"chy": "chy", "em63": "em63", "ads": "ads", "demo": "chy"}
-_NAMESPACE = {"chy": 1, "em63": 6, "ads": 1, "demo": 1}
+KINDS = ("chy", "em63", "ads", "inovance", "demo")
+_PROFILE = {"chy": "chy", "em63": "em63", "ads": "ads", "inovance": "inovance", "demo": "chy"}
+_NAMESPACE = {"chy": 1, "em63": 6, "ads": 1, "inovance": 1, "demo": 1}
 _SECRETS = ("vnc_view_password", "vnc_control_password")
 _NULLABLE = ("namespace", "vnc_enabled", "client_id")  # None = padrão do tipo
 # Campos que mudam a conexão com a máquina: só eles exigem reabrir a máquina aberta.
@@ -36,7 +41,9 @@ CREATE TABLE IF NOT EXISTS machines (
     vnc_port INTEGER NOT NULL DEFAULT 5900,
     vnc_view_password TEXT NOT NULL DEFAULT '',
     vnc_control_password TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT ''
+    notes TEXT NOT NULL DEFAULT '',
+    stop_min_seconds INTEGER NOT NULL DEFAULT 120,
+    shifts TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -58,6 +65,8 @@ class Machine:
     vnc_view_password: str = ""
     vnc_control_password: str = ""
     notes: str = ""
+    stop_min_seconds: int = 120  # parada só conta a partir deste tempo sem ciclo (micro-paradas não)
+    shifts: str = ""  # turnos "06:00-14:00, 14:00-22:00"; vazio = dia inteiro (OEE)
 
     @property
     def profile(self) -> str:
@@ -105,6 +114,12 @@ def _validate(m: Machine) -> None:
         p = getattr(m, nome)
         if not isinstance(p, int) or isinstance(p, bool) or not 1 <= p <= 65535:
             raise ValueError(f"porta inválida em {nome}: {p!r}")
+    s = m.stop_min_seconds
+    if not isinstance(s, int) or isinstance(s, bool) or not 30 <= s <= 24 * 3600:
+        raise ValueError("tempo mínimo de parada deve ficar entre 30 s e 24 h")
+    from .oee import parse_shifts
+    m.shifts = ", ".join(x.strip() for x in (m.shifts or "").replace(";", ",").split(",") if x.strip())
+    parse_shifts(m.shifts)  # levanta ValueError com a mensagem do turno errado
 
 
 def _row_to_machine(row: sqlite3.Row | tuple) -> Machine:
@@ -114,17 +129,29 @@ def _row_to_machine(row: sqlite3.Row | tuple) -> Machine:
     return Machine(**d)
 
 
-class MachineStore:
+class MachineStore(MoldMixin, ReasonMixin, OrderMixin, PeripheralMixin):
     def __init__(self, path: str):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False, timeout=10)
-        self._conn.executescript(SCHEMA)
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(machines)")}
-        if "client_id" not in cols:  # banco criado antes das contas
-            self._conn.execute("ALTER TABLE machines ADD COLUMN client_id INTEGER")
-            self._conn.commit()
+        self._conn.executescript(SCHEMA + MOLD_SCHEMA + REASON_SCHEMA + ORDER_SCHEMA + PERIPHERAL_SCHEMA)
+        # bancos criados antes de cada recurso ganham as colunas novas
+        for table, col, ddl in (
+            ("machines", "client_id", "INTEGER"),  # banco criado antes das contas
+            ("machines", "stop_min_seconds", "INTEGER NOT NULL DEFAULT 120"),
+            ("machines", "shifts", "TEXT NOT NULL DEFAULT ''"),
+            ("molds", "std_cycle", "REAL"),
+            ("mold_mounts", "std_cycle", "REAL"),
+            ("stop_reasons", "planned", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                if table == "stop_reasons":
+                    self._conn.execute("UPDATE stop_reasons SET planned=1 WHERE code IN ('intervalo','manutencao','desligada')")
+        self._conn.commit()
         self._lock = threading.Lock()
+        self.seed_reasons()
 
     def close(self) -> None:
         with self._lock:
@@ -191,7 +218,12 @@ class MachineStore:
     def delete(self, id: int) -> None:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM machines WHERE id=?", (id,))
+            self._conn.execute(
+                "UPDATE mold_mounts SET removed_at=strftime('%s','now') WHERE machine_id=? AND removed_at IS NULL",
+                (id,),
+            )
             self._conn.execute("DELETE FROM kv WHERE key='active_id' AND value=?", (str(id),))
+            self._conn.execute("DELETE FROM peripherals WHERE machine_id=?", (id,))
 
     def legacy_client_names(self) -> list[tuple[int, str]]:
         """(id, texto antigo do cliente) das máquinas ainda sem client_id; só para a migração."""
@@ -263,6 +295,15 @@ def seed_from_settings(store: MachineStore, settings, machines_dir: str) -> None
                     shutil.copy2(src, dst)
         except Exception:  # cópia do histórico nunca bloqueia a inicialização
             log.exception("falha ao migrar histórico da máquina %s", created.id)
+        if getattr(settings, "simulate", False):  # cadastro vazio + simulador = demonstração
+            try:  # demonstração: frota de 5 injetoras com 7 dias de histórico, moldes e ordens
+                from .demo_seed import seed_fleet, seed_orders
+                if getattr(settings, "demo_fleet", True):
+                    seed_fleet(store, machines_dir, first_id=created.id)
+                else:
+                    seed_orders(store, created.id)
+            except Exception:
+                log.exception("falha ao montar a frota do demo")
 
 
 def _seed_machine(store: MachineStore, settings) -> Machine:
@@ -274,7 +315,7 @@ def _seed_machine(store: MachineStore, settings) -> Machine:
     if settings.simulate:
         kind = "demo"
     else:
-        kind = settings.profile if settings.profile in ("chy", "em63", "ads") else "chy"
+        kind = settings.profile if settings.profile in ("chy", "em63", "ads", "inovance") else "chy"
     ns = settings.namespace if settings.namespace != 1 else None
     notes = ""
     vnc_host = (getattr(settings, "vnc_host", "") or "").strip()

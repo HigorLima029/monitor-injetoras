@@ -3,6 +3,11 @@ uvicorn[standard]==0.54.0
 asyncua==2.1.0
 pyads==3.6.0
 segno==1.6.6  # QR code do 2º fator no terminal (criar-mae, resetar-2fa)
+openpyxl==3.1.5
+reportlab==5.0.1
+pypdf==6.1.1
+imageio-ffmpeg==0.8.2
 # testes
 pytest==9.1.1
 httpx==0.28.1
+edge-tts==7.4.2

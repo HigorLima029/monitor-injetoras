@@ -20,7 +20,9 @@ from pathlib import Path
 from .cerhost import CerhostBridge
 from .collector import Collector
 from .em63 import Em63Source
+from .inovance import InovanceSource
 from .machines import Machine, MachineStore
+from .peripherals import DemoShiniSource, PeripheralWatcher
 from .sources import OpcUaSource, SimulatedSource
 from .storage import Storage
 from .vnc_hub import VncHub
@@ -261,13 +263,23 @@ class Fleet:
         self._locks.pop(machine_id, None)
 
     # ---- abrir / fechar -------------------------------------------------
-    def build_source(self, m: Machine):
+    def build_source(self, m: Machine, storage=None):
         if self.source_factory is not None:
             return self.source_factory(m)
         if m.kind == "demo":
-            return SimulatedSource()
+            from .demo_seed import profile_for
+            p = profile_for(m.name)
+            last = (lambda tag: storage.last_value(tag)) if storage is not None else (lambda tag: None)
+            count, bad = last("ProductionCount"), last("BadProduction")
+            return SimulatedSource(cycle_seconds=p.cycle, seed=p.seed + m.id,
+                                   scrap=min(1.0, p.scrap * p.cavities), alarm_prob=p.alarm_prob,
+                                   alarm_secs=p.alarm_secs,
+                                   start_count=int(count) if count else 1200,  # continua do histórico
+                                   start_bad=int(bad) if bad else 14)
         if m.kind == "em63":
             return Em63Source(m.opcua_url, m.effective_namespace)
+        if m.kind == "inovance":
+            return InovanceSource(m.opcua_url, m.effective_namespace)
         if m.kind == "ads":
             from .ads_source import AdsSource
             return AdsSource(m.ams_net_id, m.host, m.ads_port, self.settings.ads_local_net_id)
@@ -280,8 +292,12 @@ class Fleet:
         mdir.mkdir(parents=True, exist_ok=True)
         storage = Storage(str(mdir / f"{m.id}.db"))
         try:
-            source = self.build_source(m)
-            return Collector(source, storage, poll, s.full_poll_seconds, s.retention_days)
+            source = self.build_source(m, storage)
+            store, mid = self.store, m.id
+            return Collector(source, storage, poll, s.full_poll_seconds, s.retention_days,
+                             cavities=lambda: store.active_cavities(mid),
+                             stop_min_seconds=lambda: (store.get(mid) or m).stop_min_seconds,
+                             on_pieces=lambda n: store.add_order_pieces(mid, n))
         except Exception:
             storage.close()
             raise

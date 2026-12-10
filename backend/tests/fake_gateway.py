@@ -10,7 +10,7 @@ from asyncua import Server, ua
 
 TAGS = {
     "ProductionCount": 100.0, "ProductionGoodCount": 98.0, "BadProduction": 2.0,
-    "CycleMonitor": 24.5, "TempZ1": 270.0, "TempZ1Now": 268.4, "TempNozzle": 230.0,
+    "CycleMonitor": 24.5, "ProductionCycle": 24.5, "TempZ1": 270.0, "TempZ1Now": 268.4, "TempNozzle": 230.0,
     "TempNozzleNow": 229.1, "InjectMaxPress": 95.0, "Inject1Pres": 110.0,
     "WarnFrontSafetyDoorOpen": 0.0, "WarnCycleTooLong": 0.0, "WiFiSsid": "Higorp",
 }

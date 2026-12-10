@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +53,7 @@ class Settings:
     retention_days: int = int(os.getenv("RETENTION_DAYS", "7"))
     namespace: int = int(os.getenv("OPCUA_NAMESPACE", "1"))
     # "chy" = gateway Mega CHL3200 (variaveis ns=1;s=Nome) | "em63" = painel B&R Euromap 63
+    # "ads" = Beckhoff (ADS) | "inovance" = controlador Inovance com painel Chen Hsong (OPC-UA, lido por nome)
     profile: str = os.getenv("MACHINE_PROFILE", "chy").strip().lower()
     # Tela ao vivo (VNC do painel). Host vazio = o mesmo do OPCUA_URL.
     vnc_enabled: bool = _bool("VNC_ENABLED", os.getenv("MACHINE_PROFILE", "chy").strip().lower() == "em63")
@@ -67,6 +68,8 @@ class Settings:
     # Cadastro de maquinas (SQLite) e historico/cache de tags por maquina
     config_db_path: str = _path(os.getenv("CONFIG_DB_PATH", "data/monitor_config.db"))
     machines_dir: str = _path(os.getenv("MACHINES_DIR", "data/machines"))
+    # Imagem de cada máquina (render oficial ou foto), enviada pela tela Máquinas. Fora do git.
+    imagens_dir: str = _path(os.getenv("IMAGENS_DIR", "data/imagens"))
     # AMS Net ID local do servidor (rota ADS); vazio = nao configurado
     ads_local_net_id: str = os.getenv("ADS_LOCAL_NET_ID", "")
     frontend_dist: str = _path(os.getenv("FRONTEND_DIST", "frontend/dist"))
@@ -91,6 +94,31 @@ class Settings:
     cookie_secure: bool = _bool("COOKIE_SECURE", True)
     session_idle_hours: float = float(os.getenv("SESSION_IDLE_HOURS", "8"))
     session_max_hours: float = float(os.getenv("SESSION_MAX_HOURS", "24"))
+    # Auvo (tarefas dos técnicos). Vazio = integração desligada.
+    # Senhora Chen (assistente, teste): API compatível com a da OpenAI. openai, groq, openrouter ou
+    # gemini; uma lista ("openai,groq") vira ordem de tentativa (o segundo é reserva do primeiro).
+    ia_provider: str = os.getenv("IA_PROVIDER", "groq").strip().lower()
+    # Chave de cada provedor (OPENAI_API_KEY, GROQ_API_KEY...). IA_API_KEY vale para o primeiro.
+    ia_keys: dict = field(default_factory=lambda: {
+        p: os.getenv(f"{p.upper()}_API_KEY", "").strip() for p in ("openai", "groq", "openrouter", "gemini")})
+    ia_api_key: str = os.getenv("IA_API_KEY", "").strip()
+    ia_model: str = os.getenv("IA_MODEL", "").strip()
+    ia_base_url: str = os.getenv("IA_BASE_URL", "").strip()
+    # Voz da Senhora Chen: ordem dos provedores (edge = vozes neurais grátis da Microsoft; openai = pago).
+    # Vazio = só a voz do navegador.
+    ia_tts: str = os.getenv("IA_TTS", "edge,openai").strip().lower()
+    ia_tts_voice: str = os.getenv("IA_TTS_VOICE", "pt-BR-FranciscaNeural").strip()
+    # Manuais e catálogos Chen Hsong em .txt/.md para a Senhora Chen (fora do git: repositório público).
+    conhecimento_dir: str = _path(os.getenv("CONHECIMENTO_DIR", "data/conhecimento"))
+    # Manuais e vídeos de cada painel (CHY, B&R...). Na hospedagem: um disco que não some no deploy.
+    biblioteca_dir: str = _path(os.getenv("BIBLIOTECA_DIR", "data/biblioteca"))
+    biblioteca_max_mb: int = int(os.getenv("BIBLIOTECA_MAX_MB", "1024"))
+    auvo_api_key: str = os.getenv("AUVO_API_KEY", "").strip()
+    auvo_api_token: str = os.getenv("AUVO_API_TOKEN", "").strip()
+    auvo_base_url: str = os.getenv("AUVO_BASE_URL", "https://api.auvo.com.br/v2").strip().rstrip("/")
+    auvo_db_path: str = _path(os.getenv("AUVO_DB_PATH", "data/auvo.db"))
+    auvo_sync_minutes: int = int(os.getenv("AUVO_SYNC_MINUTES", "60"))
+    auvo_backfill_days: int = int(os.getenv("AUVO_BACKFILL_DAYS", "90"))
 
 
 settings = Settings()

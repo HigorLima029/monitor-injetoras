@@ -37,3 +37,37 @@ async def start(port: int = 4852):
             nodes[f"{struct}.{name}"] = await parent.add_variable(nid, name, value)
     await server.start()
     return server, nodes
+
+
+async def start_immdata(port: int = 4853):
+    """Painel B&R mais novo (SPEED208, V4.05): campos Euromap 63 em Global PV > IMMdata,
+    namespace do PLC da B&R e status numerico (valores da leitura real de 08/12/2026)."""
+    server = Server()
+    await server.init()
+    server.set_endpoint(f"opc.tcp://127.0.0.1:{port}")
+    await server.register_namespace("http://br-automation.com/OpcUa/PLC/")
+    ns = await server.register_namespace("http://br-automation.com/OpcUa/PLC/PV/")
+    plc = await server.nodes.objects.add_object(ns, "PLC")
+    mods = await plc.add_object(ns, "Modules")
+    root = await mods.add_object(ns, "::")
+    await root.add_object(ns, "messys")
+    gpv = await root.add_object(ns, "Global PV")
+    imm = await gpv.add_object(ns, "IMMdata")
+    fields = {
+        "SetDescMach": "SPEED208", "ActStsMach": "13000", "ActStsCyc": "NONE", "SetCntCyc": 0,
+        "ActCntCyc": 6046, "ActCntPrtRej": 0, "ActDescJob": "SPEED208", "ActCntMld": 6046,
+        "ActTimCyc": 18.5,
+        "ActSwitStaBrlZn": ["1", "1", "1", "1"] + ["0"] * 12,
+        "SetTmpBrlZn": [200.0, 200.0, 200.0, 200.0, 220.0, 220.0, 220.0, 100.0] + [200.0] * 8,
+        "ActTmpBrlZn": [27.0, 29.5, 29.9, 30.2] + [0.0] * 12,
+        "SetTmpBrlZnLdev": [10.0] * 4 + [20.0] * 3 + [0.0] + [40.0] * 8,
+        "SetTmpBrlZnHdev": [60.0] * 4 + [20.0] * 3 + [0.0] + [40.0] * 8,
+        # alarmes como na SPEED208 em 09/12/2026 (lista fixa, zeros = sem alarme)
+        "AlarmCodeList": [0] * 50,
+        "ActAlarmText": ["0"] * 50,
+    }
+    nodes = {}
+    for name, value in fields.items():
+        nodes[name] = await imm.add_variable(ns, name, value)
+    await server.start()
+    return server, nodes

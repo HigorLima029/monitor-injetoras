@@ -1,0 +1,233 @@
+"""Relatórios para exportar (CSV, Excel e PDF) a partir do que o Monitor já guarda.
+
+Cada relatório é uma tabela (título, colunas, linhas). O CSV sai no formato do Excel em
+português (separador ';', vírgula decimal e BOM UTF-8, para abrir com acento certo).
+"""
+from __future__ import annotations
+
+import csv
+import io
+import time
+from datetime import datetime, timedelta
+
+from . import oee as oee_calc
+from .tags import alarm_label
+
+KINDS = {
+    "resumo": "Resumo",
+    "producao": "Produção por hora",
+    "paradas": "Paradas",
+    "motivos": "Paradas por motivo",
+    "oee": "OEE por dia ou turno",
+    "ordens": "Ordens de produção",
+    "parametros": "Alteração de parâmetros",
+    "alarmes": "Alarmes",
+}
+
+
+def _dt(ts: float | None) -> str:
+    return datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M") if ts else ""
+
+
+def _min(seconds: float | None) -> float | None:
+    return None if seconds is None else round(seconds / 60, 1)
+
+
+def _pct(x: float | None) -> float | None:
+    return None if x is None else round(x * 100, 1)
+
+
+def _num(v):
+    """Valor guardado como texto vira número quando é número (o Excel soma e ordena certo)."""
+    try:
+        f = float(v)
+        return int(f) if f.is_integer() else f
+    except (TypeError, ValueError):
+        return v
+
+
+class Table:
+    def __init__(self, kind: str, columns: list[str], rows: list[list], title: str | None = None):
+        self.kind, self.title, self.columns, self.rows = kind, title or KINDS[kind], columns, rows
+
+
+def build(kind: str, storage, store, machine, start: float, end: float, pieces_per_hour) -> Table:
+    now = time.time()
+    if kind == "producao":
+        rows = [[_dt(b), int(v)] for b, v in pieces_per_hour(storage, start, 3600)]
+        return Table(kind, ["Hora", "Peças"], rows)
+
+    if kind in ("paradas", "motivos"):
+        labels = store.reason_labels()
+        planned = store.planned_reason_codes()
+        stops = sorted(storage.stops(start), key=lambda s: s["started"])
+        if kind == "paradas":
+            rows = [[_dt(s["started"]), _dt(s["ended"]) or "em andamento", _min((s["ended"] or now) - s["started"]),
+                     labels.get(s["reason"] or "", s["reason"]) if s["reason"] else "Sem motivo",
+                     "sim" if s["reason"] in planned else "não", s["note"], s["detail"]] for s in stops]
+            return Table(kind, ["Início", "Fim", "Duração (min)", "Motivo", "Planejada", "O que aconteceu", "Detalhe"], rows)
+        agg: dict[str, list] = {}
+        for s in stops:
+            dur = max(0.0, min(s["ended"] or now, end) - max(s["started"], start))
+            lab = labels.get(s["reason"] or "", s["reason"]) if s["reason"] else "Sem motivo"
+            a = agg.setdefault(lab, [lab, 0.0, 0, "sim" if s["reason"] in planned else "não"])
+            a[1] += dur
+            a[2] += 1
+        rows = sorted(([l, _min(sec), n, p] for l, sec, n, p in agg.values()), key=lambda r: -(r[1] or 0))
+        return Table(kind, ["Motivo", "Tempo parado (min)", "Paradas", "Planejada"], rows)
+
+    if kind == "oee":
+        shifts = oee_calc.parse_shifts(machine.shifts) if machine.shifts else []
+        rows = []
+        day = datetime.fromtimestamp(start).replace(hour=0, minute=0, second=0, microsecond=0)
+        last = datetime.fromtimestamp(end)
+        while day <= last:
+            wins = ([(day + timedelta(minutes=a), day + timedelta(minutes=b if b > a else b + 1440),
+                      f"{a // 60:02d}:{a % 60:02d}-{b // 60:02d}:{b % 60:02d}") for a, b in shifts]
+                    or [(day, day + timedelta(days=1), "Dia inteiro")])
+            for ws, we, lab in wins:
+                s, e = max(ws.timestamp(), start), min(we.timestamp(), end)
+                if e <= s:
+                    continue
+                r = oee_calc.compute(storage, store, machine.id, s, e, now)
+                if r["monitored_seconds"] < 60:
+                    continue
+                rows.append([day.strftime("%d/%m/%Y"), lab, _pct(r["oee"]), _pct(r["availability"]),
+                             _pct(r["performance"]), _pct(r["quality"]), _min(r["monitored_seconds"]),
+                             _min(r["unplanned_stop_seconds"]), _min(r["planned_stop_seconds"]), r["cycles"], r["pieces"], r["bad"]])
+            day += timedelta(days=1)
+        return Table(kind, ["Dia", "Turno", "OEE (%)", "Disponibilidade (%)", "Desempenho (%)", "Qualidade (%)",
+                            "Tempo lido (min)", "Parado não planejado (min)", "Parado planejado (min)", "Ciclos", "Peças", "Refugo"], rows)
+
+    if kind == "ordens":
+        status = {"fila": "Na fila", "andamento": "Em andamento", "pausada": "Pausada", "concluida": "Concluída"}
+        rows = []
+        for o in store.list_orders(machine.id, done_limit=1000):
+            if o.status == "concluida" and (o.finished_at or 0) < start:
+                continue
+            p = o.public()
+            rows.append([o.code, o.product, status.get(o.status, o.status), o.planned, p["produced"], p["progress"],
+                         _dt(o.started_at), _dt(o.finished_at),
+                         _min((o.finished_at - o.started_at)) if o.started_at and o.finished_at else None, _dt(o.due)])
+        return Table(kind, ["Ordem", "Produto", "Situação", "Planejado", "Produzido", "Atingido (%)", "Início", "Fim",
+                            "Duração (min)", "Entrega"], rows)
+
+    if kind == "parametros":
+        rows = [[_dt(c["ts"]), c["tag"], _num(c["old"]), _num(c["new"])]
+                for c in sorted(storage.param_changes(start, limit=10000), key=lambda c: c["ts"])]
+        return Table(kind, ["Quando", "Parâmetro", "Antes", "Depois"], rows)
+
+    if kind == "alarmes":
+        evs = sorted(storage.alarm_events(start, limit=10000), key=lambda e: e["started"])
+        rows = [[_dt(e["started"]), _dt(e["ended"]) or "ativo", _min((e["ended"] or now) - e["started"]),
+                 alarm_label(e["tag"])] for e in evs]
+        return Table(kind, ["Início", "Fim", "Duração (min)", "Alarme"], rows)
+
+    if kind == "resumo":
+        r = oee_calc.compute(storage, store, machine.id, start, end, now)
+        rows = [
+            ["Máquina", machine.name], ["Cliente", machine.client], ["Período", f"{_dt(start)} a {_dt(end)}"],
+            ["Gerado em", _dt(now)], ["Peças", r["pieces"]], ["Ciclos", r["cycles"]], ["Refugo", r["bad"]],
+            ["OEE (%)", _pct(r["oee"])], ["Disponibilidade (%)", _pct(r["availability"])],
+            ["Desempenho (%)", _pct(r["performance"])], ["Qualidade (%)", _pct(r["quality"])],
+            ["Tempo lido (min)", _min(r["monitored_seconds"])], ["Tempo produzindo (min)", _min(r["run_seconds"])],
+            ["Parado não planejado (min)", _min(r["unplanned_stop_seconds"])],
+            ["Parado planejado (min)", _min(r["planned_stop_seconds"])],
+        ] + [["Aviso", w] for w in r["warnings"]]
+        return Table(kind, ["Item", "Valor"], rows)
+
+    raise ValueError(f"relatório desconhecido: {kind}")
+
+
+# ---- formatos ------------------------------------------------------------
+def _br(v):
+    if isinstance(v, float):
+        return f"{v:.1f}".replace(".", ",") if not v.is_integer() else str(int(v))
+    return "" if v is None else v
+
+
+def to_csv(t: Table) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    w.writerow(t.columns)
+    for row in t.rows:
+        w.writerow([_br(v) for v in row])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+XLSX_MAX_CELL = 32000  # o Excel aceita até 32.767 caracteres por célula
+
+
+def _xlsx_value(v):
+    """Tira caracteres de controle que o Excel não aceita (vêm de textos digitados no celular)."""
+    if not isinstance(v, str):
+        return v
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    v = ILLEGAL_CHARACTERS_RE.sub(" ", v)
+    return v if len(v) <= XLSX_MAX_CELL else v[:XLSX_MAX_CELL] + "…"
+
+
+def to_xlsx(tables: list[Table]) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    head_fill = PatternFill("solid", fgColor="1F3A4D")
+    for t in tables:
+        ws = wb.create_sheet(t.title[:31])
+        ws.append(t.columns)
+        for c in ws[1]:
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = head_fill
+        for row in t.rows:
+            ws.append([_xlsx_value(v) for v in row])
+        ws.freeze_panes = "A2"
+        for i, col in enumerate(t.columns, start=1):
+            width = max([len(str(col))] + [len(str(r[i - 1])) for r in t.rows[:500] if r[i - 1] is not None])
+            ws.column_dimensions[get_column_letter(i)].width = min(60, width + 2)
+            if width > 60:  # texto longo (ex.: relato do técnico): quebra a linha na célula
+                for cell in ws[get_column_letter(i)][1:]:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def to_pdf(machine_name: str, period: str, tables: list[Table]) -> bytes:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table as RTable, TableStyle
+
+    styles = getSampleStyleSheet()
+    small = styles["BodyText"].clone("small", fontSize=8, leading=10)
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
+                            topMargin=12 * mm, bottomMargin=12 * mm, title=f"Relatório {machine_name}")
+    story = [Paragraph(f"Relatório de produção — {machine_name}", styles["Title"]),
+             Paragraph(period, styles["BodyText"]), Spacer(1, 6 * mm)]
+    max_rows = 200  # PDF é para ler: listas longas ficam no Excel
+    for t in tables:
+        story.append(Paragraph(t.title, styles["Heading2"]))
+        if not t.rows:
+            story += [Paragraph("Nada no período.", small), Spacer(1, 4 * mm)]
+            continue
+        data = [[Paragraph(f"<b>{c}</b>", small) for c in t.columns]]
+        for row in t.rows[:max_rows]:
+            data.append([Paragraph(str(_br(v)), small) for v in row])
+        tbl = RTable(data, repeatRows=1, hAlign="LEFT")
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E3E8EC")),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#B8C2CA")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F6F8F9")]),
+        ]))
+        story.append(tbl)
+        if len(t.rows) > max_rows:
+            story.append(Paragraph(f"Mostrando {max_rows} de {len(t.rows)} linhas. A lista completa está no Excel.", small))
+        story.append(Spacer(1, 5 * mm))
+    doc.build(story)
+    return out.getvalue()

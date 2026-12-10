@@ -2,7 +2,7 @@ import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
   Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users,
 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
 import { isStaff, ROLE_LABEL, useMe, type Me } from './auth'
@@ -10,6 +10,7 @@ import { AuditPage, ClientsPage, MyAccountPage, UsersPage } from './AdminPages'
 import { LoginPage } from './LoginPage'
 import { MachinesPage } from './MachinesPage'
 import { StateBadge } from './components/widgets'
+import { EstoPanel } from './hmi/EstoPanel'
 import { HmiPanel } from './hmi/HmiPanel'
 import { TelaAoVivo } from './TelaAoVivo'
 import { ago } from './format'
@@ -19,7 +20,9 @@ import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Rou
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
-  { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => <HmiPanel status={p.live?.status ?? null} api={p.api} /> },
+  { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => p.info.profile === 'inovance'
+    ? <EstoPanel status={p.live?.status ?? null} api={p.api} />
+    : <HmiPanel status={p.live?.status ?? null} api={p.api} /> },
   { id: 'tela', label: 'Tela ao vivo', icon: <MonitorPlay size={18} />, render: (p) => <TelaAoVivo key={`${p.info.machine_id}-${p.asClient}`} me={p.me} machineId={p.info.machine_id} machineName={p.info.machine_name} kind={p.info.kind} asClient={p.asClient} /> },
   { id: 'temperaturas', label: 'Temperaturas', icon: <Thermometer size={18} />, render: (p) => <Temperatures {...p} /> },
   { id: 'producao', label: 'Produção', icon: <Package size={18} />, render: (p) => <ProductionPage {...p} /> },
@@ -62,6 +65,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const { choice, setChoice, tokens } = useTheme()
   const [now, setNow] = useState(() => Date.now() / 1000)
   const staff = isStaff(me)
+  const [logoOk, setLogoOk] = useState(true)
   // "Ver como o cliente" vale para a máquina aberta nesta aba (conta mãe e técnico)
   const [asClient, setAsClient] = useState(false)
   const machineId = route.kind === 'm' ? route.id : null
@@ -89,7 +93,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
   // A réplica da tela é da IHM CHY; num painel B&R/Beckhoff ela não se aplica.
   const pages = MACHINE_PAGES.filter((p) =>
-    (p.id !== 'painel' || current?.kind === 'chy' || current?.kind === 'demo') &&
+    (p.id !== 'painel' || current?.kind === 'chy' || current?.kind === 'demo' || current?.kind === 'inovance') &&
     (p.id !== 'tela' || current?.vnc === true))
   const page = route.kind === 'm' ? (pages.find((p) => p.id === route.page) ?? pages[0]) : null
   // uma página que não existe para este tipo de máquina vira a Visão geral
@@ -99,13 +103,16 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
   const status = live?.status
   const activeCount = status?.active_alarms.length ?? 0
-  const api = (path: string) => machineUrl(machineId ?? 0, path, viewAsClient)
+  // estável entre renders: os painéis refazem a busca só quando a máquina ou a visão mudam
+  const api = useCallback((path: string) => machineUrl(machineId ?? 0, path, viewAsClient), [machineId, viewAsClient])
 
   return (
     <div className="shell">
       <nav className="rail" aria-label="Seções">
-        <div className="brand">
-          <Factory size={26} aria-hidden="true" />
+        <div className={`brand${logoOk ? ' com-logo' : ''}`}>
+          {logoOk
+            ? <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={() => setLogoOk(false)} />
+            : <Factory size={26} className="brand-mark" aria-hidden="true" />}
           <div><strong>Monitor de Injetoras</strong><span>{me.role === 'cliente' ? me.client_name : 'Chen Hsong'}</span></div>
         </div>
         <div className="nav">
