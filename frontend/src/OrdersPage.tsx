@@ -181,8 +181,8 @@ export function OrdersPage() {
 
         {editing && (
           <OrderForm key={editing === 'new' ? 'new' : editing.id} order={editing === 'new' ? null : editing}
-            machines={machines?.machines.map((m) => ({ id: m.id, name: m.name })) ?? []}
-            defaultMachine={machine ? Number(machine) : machines?.active_id ?? undefined}
+            machines={machines?.machines.map((m) => ({ id: m.id, name: m.name, client_id: m.client_id ?? null })) ?? []}
+            defaultMachine={machine ? Number(machine) : (machines?.machines.length === 1 ? machines.machines[0].id : undefined)}
             onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload() }} />
         )}
       </div>
@@ -199,7 +199,7 @@ const toLocalInput = (ts: number | null) => {
 }
 
 function OrderForm({ order, machines, defaultMachine, onClose, onSaved }: {
-  order: Order | null; machines: { id: number; name: string }[]; defaultMachine?: number; onClose: () => void; onSaved: () => void
+  order: Order | null; machines: { id: number; name: string; client_id: number | null }[]; defaultMachine?: number; onClose: () => void; onSaved: () => void
 }) {
   const molds = usePoll<{ molds: Mold[] }>('/api/molds', 60000).data?.molds ?? []
   const [d, setD] = useState<Draft>(order
@@ -217,6 +217,9 @@ function OrderForm({ order, machines, defaultMachine, onClose, onSaved }: {
   const set = (k: keyof Draft) => (e: { target: { value: string } }) => setD({ ...d, [k]: e.target.value })
   const blur = (k: keyof Draft) => () => setTouched({ ...touched, [k]: true })
   const lockedMachine = !!order && order.status !== 'fila'
+  // molde só do mesmo cliente da máquina escolhida (cada cliente tem o seu catálogo)
+  const chosen = machines.find((m) => String(m.id) === d.machine_id)
+  const moldOptions = chosen ? molds.filter((m) => (m.client_id ?? null) === chosen.client_id) : []
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -242,18 +245,18 @@ function OrderForm({ order, machines, defaultMachine, onClose, onSaved }: {
         <input inputMode="numeric" value={d.planned} onChange={set('planned')} onBlur={blur('planned')} aria-invalid={show('planned') ? true : undefined} />
         {show('planned') && <span className="field-error">{show('planned')}</span>}</label>
       <label className="field">Máquina
-        <select value={d.machine_id} onChange={set('machine_id')} onBlur={blur('machine_id')} disabled={lockedMachine}>
+        <select value={d.machine_id} onChange={(e) => setD({ ...d, machine_id: e.target.value, mold_id: '' })} onBlur={blur('machine_id')} disabled={lockedMachine}>
           <option value="">Escolha…</option>
           {machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
         {show('machine_id') ? <span className="field-error">{show('machine_id')}</span>
           : lockedMachine && <span className="field-hint">A máquina só muda enquanto a ordem está na fila.</span>}</label>
       <label className="field">Molde (opcional)
-        <select value={d.mold_id} onChange={set('mold_id')}>
+        <select value={d.mold_id} onChange={set('mold_id')} disabled={!chosen}>
           <option value="">Sem molde definido</option>
-          {molds.map((m) => <option key={m.id} value={m.id}>{m.code}{m.name && ` · ${m.name}`} · {m.active_cavities} cav.</option>)}
+          {moldOptions.map((m) => <option key={m.id} value={m.id}>{m.code}{m.name && ` · ${m.name}`} · {m.active_cavities} cav.</option>)}
         </select>
-        <span className="field-hint">Ao iniciar a ordem, este molde é montado na máquina.</span></label>
+        <span className="field-hint">{chosen ? 'Ao iniciar a ordem, este molde é montado na máquina.' : 'Escolha a máquina primeiro: aparecem os moldes do cliente dela.'}</span></label>
       <label className="field">Entrega (opcional)
         <input type="datetime-local" value={d.due} onChange={set('due')} /></label>
       <label className="field">Observações<textarea rows={2} value={d.notes} onChange={set('notes')} /></label>

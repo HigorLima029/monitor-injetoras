@@ -21,6 +21,7 @@ from .collector import Collector, to_number
 from .config import settings
 from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settings
 from .molds import Mold
+from .orders import RUNNING, Order
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
@@ -442,6 +443,162 @@ def put_oee_settings(id: int, body: OeeSettings, request: Request, user: User = 
         _fleet().accounts.log("cadastro", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
                               detail=f"ajustou o OEE da máquina {m.name}: {'; '.join(parts)}")
     return _oee_settings(m)
+
+
+# ---- ordens de produção: equipe e o cliente da máquina criam e mexem ----------------------
+class OrderIn(BaseModel):
+    code: str = Field(max_length=60)
+    product: str = Field("", max_length=120)
+    planned: int
+    machine_id: int
+    mold_id: int | None = None
+    due: float | None = None
+    notes: str = Field("", max_length=500)
+
+
+class OrderUpdate(BaseModel):
+    code: str | None = Field(None, max_length=60)
+    product: str | None = Field(None, max_length=120)
+    planned: int | None = None
+    machine_id: int | None = None
+    mold_id: int | None = None
+    due: float | None = None
+    notes: str | None = Field(None, max_length=500)
+
+
+class OrderMove(BaseModel):
+    direction: int  # -1 sobe, +1 desce
+
+
+ORDEM_NAO_ENCONTRADA = "Ordem não encontrada."
+_ORDER_ACTIONS = {"start": "iniciou a", "pause": "pausou a", "resume": "retomou a", "finish": "concluiu a",
+                  "move": "mudou a posição na fila da"}
+
+
+def _msg(exc: Exception) -> str:
+    t = str(exc)
+    return (t[:1].upper() + t[1:] + ("" if t.endswith(".") else ".")) if t else "Erro."
+
+
+def _order_public(o: Order, names: dict, molds: dict) -> dict:
+    d = o.public()
+    d["machine_name"] = names.get(o.machine_id)
+    m = molds.get(o.mold_id)
+    d["mold"] = {"code": m.code, "name": m.name, "active_cavities": m.active_cavities} if m else None
+    d["rate_per_hour"] = d["eta_seconds"] = None
+    rt = _fleet().runtime(o.machine_id) if o.status == RUNNING else None
+    if rt is not None and rt.collector is not None:  # ritmo pela produção da última hora
+        now = time.time()
+        rate = sum(v for _, v in _pieces_per_bucket(rt.collector.storage, now - 3600, 3600))
+        if rate > 0:
+            d["rate_per_hour"] = round(rate)
+            if d["remaining"]:
+                d["eta_seconds"] = round(d["remaining"] / rate * 3600)
+    return d
+
+
+def _order_reply(o: Order) -> dict:
+    store = _fleet().store
+    return _order_public(o, {m.id: m.name for m in store.list()}, {x.id: x for x in store.list_molds()})
+
+
+def _order_or_404(user: User, id: int) -> tuple[Order, Machine]:
+    o = _fleet().store.get_order(id)
+    m = _fleet().store.get(o.machine_id) if o else None
+    if o is None or m is None or not _visible(user, m):
+        raise HTTPException(404, ORDEM_NAO_ENCONTRADA)
+    return o, m
+
+
+def _order_refs(user: User, machine_id: int | None, mold_id: int | None) -> None:
+    """Máquina e molde citados no corpo: o que o usuário não vê é 'não encontrado' (422)."""
+    store = _fleet().store
+    if machine_id is not None:
+        m = store.get(machine_id)
+        if m is None or not _visible(user, m):
+            raise HTTPException(422, "Máquina não encontrada.")
+    if mold_id is not None:
+        mold = store.get_mold(mold_id)
+        if mold is None or not _mold_visible(user, mold):
+            raise HTTPException(422, MOLDE_NAO_ENCONTRADO)
+
+
+def _order_audit(request: Request, user: User, action: str, m: Machine, detail: str) -> None:
+    _fleet().accounts.log(action, user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request), detail=detail)
+
+
+@app.get("/api/orders")
+def list_orders(machine_id: int | None = None, user: User = Depends(auth.current_user)):
+    """Equipe: todas. Cliente: só as das máquinas dele."""
+    store = _fleet().store
+    if machine_id is not None:
+        _machine_or_404(user, machine_id)
+    machines = {m.id: m for m in store.list() if _visible(user, m)}
+    names = {i: m.name for i, m in machines.items()}
+    molds = {x.id: x for x in store.list_molds()}
+    return {"orders": [_order_public(o, names, molds) for o in store.list_orders(machine_id) if o.machine_id in machines]}
+
+
+@app.post("/api/orders", status_code=201)
+def add_order(body: OrderIn, request: Request, user: User = Depends(auth.current_user)):
+    _order_refs(user, body.machine_id, body.mold_id)
+    try:
+        o = _fleet().store.add_order(Order(None, **body.model_dump()))
+    except ValueError as exc:
+        raise HTTPException(422, _msg(exc))
+    m = _fleet().store.get(o.machine_id)
+    _order_audit(request, user, "cadastro", m, f"criou a ordem {o.code} ({o.planned} peças) na máquina {m.name}")
+    return _order_reply(o)
+
+
+@app.put("/api/orders/{id}")
+def update_order(id: int, body: OrderUpdate, request: Request, user: User = Depends(auth.current_user)):
+    _order_or_404(user, id)
+    changes = body.model_dump(exclude_unset=True)
+    for k in ("code", "planned", "machine_id"):
+        if k in changes and changes[k] is None:
+            raise HTTPException(422, f"{k} não pode ficar vazio")
+    _order_refs(user, changes.get("machine_id"), changes.get("mold_id"))
+    try:
+        o = _fleet().store.update_order(id, changes)
+    except ValueError as exc:
+        raise HTTPException(422, _msg(exc))
+    m = _fleet().store.get(o.machine_id)
+    _order_audit(request, user, "cadastro", m, f"alterou a ordem {o.code} ({', '.join(sorted(changes)) or 'nada'})")
+    return _order_reply(o)
+
+
+@app.delete("/api/orders/{id}", status_code=204)
+def delete_order(id: int, request: Request, user: User = Depends(auth.current_user)):
+    o, m = _order_or_404(user, id)
+    try:
+        _fleet().store.delete_order(id)
+    except ValueError as exc:
+        raise HTTPException(409, _msg(exc))
+    _order_audit(request, user, "cadastro", m, f"apagou a ordem {o.code} da máquina {m.name}")
+    return Response(status_code=204)
+
+
+@app.post("/api/orders/{id}/{action}")
+def order_action(id: int, action: str, request: Request, body: OrderMove | None = None,
+                 user: User = Depends(auth.current_user)):
+    _, m = _order_or_404(user, id)
+    store = _fleet().store
+    ops = {"start": store.start_order, "pause": store.pause_order, "resume": store.resume_order,
+           "finish": store.finish_order}
+    try:
+        if action == "move":
+            if body is None:
+                raise HTTPException(422, "Informe a direção.")
+            o = store.move_order(id, body.direction)
+        elif action in ops:
+            o = ops[action](id)
+        else:
+            raise HTTPException(404, "Ação desconhecida.")
+    except ValueError as exc:
+        raise HTTPException(409, _msg(exc))
+    _order_audit(request, user, "ordem", m, f"{_ORDER_ACTIONS[action]} ordem {o.code} na máquina {m.name}")
+    return _order_reply(o)
 
 
 # ---- moldes: um catálogo por cliente ------------------------------------------------

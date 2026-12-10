@@ -1,15 +1,11 @@
 """Ordens de produção: fila, início manual, meta x produzido."""
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from app.machines import Machine, MachineStore
 from app.molds import Mold
 from app.orders import Order
-
-ETAPA_B = "Etapa B da junção com a main: esta tela ainda usa a máquina aberta; volta adaptada ao login"
-
 
 @pytest.fixture
 def store(tmp_path):
@@ -93,35 +89,51 @@ def test_coletor_soma_pecas_na_ordem(tmp_path, store):
     assert store.get_order(a.id).produced == 12
 
 
-@pytest.mark.skip(reason=ETAPA_B)
-def test_api_de_ordens(tmp_path):
-    from fastapi.testclient import TestClient
+def test_numero_da_ordem_unico_dentro_de_cada_cliente(tmp_path):
+    s = MachineStore(str(tmp_path / "m.db"))
+    a1 = s.add(Machine(None, "A1", "demo", "10.0.0.1", client_id=1)).id
+    a2 = s.add(Machine(None, "A2", "demo", "10.0.0.2", client_id=1)).id
+    b1 = s.add(Machine(None, "B1", "demo", "10.0.0.3", client_id=2)).id
+    s.add_order(_o("OP-1", machine=a1))
+    with pytest.raises(ValueError, match="OP-1"):
+        s.add_order(_o("OP-1", machine=a2))  # mesmo cliente, outra máquina: repetido
+    assert s.add_order(_o("OP-1", machine=b1)).code == "OP-1"  # outro cliente: pode
+    o = s.add_order(_o("OP-2", machine=a2))
+    with pytest.raises(ValueError, match="OP-1"):
+        s.update_order(o.id, {"code": "OP-1"})
+    s.close()
 
-    from app import main
-    from app.manager import MachineManager
 
-    store = MachineStore(str(tmp_path / "m.db"))
-    store.set_active(store.add(Machine(None, "Demo", "demo", "127.0.0.1")).id)
-    cfg = SimpleNamespace(
-        machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, full_poll_seconds=0.2,
-        retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
-        vnc_audit_path=None, ads_local_net_id="",
-    )
-    main.app.state.manager = MachineManager(store, cfg)
-    try:
-        with TestClient(main.app) as client:
-            r = client.post("/api/orders", json={"code": "OP-1", "product": "Copinho", "planned": 100, "machine_id": 1})
-            assert r.status_code == 201, r.text
-            oid = r.json()["id"]
-            assert r.json()["machine_name"] == "Demo" and r.json()["status"] == "fila"
-            assert client.post("/api/orders", json={"code": "OP-1", "planned": 5, "machine_id": 1}).status_code == 422
-            assert client.post(f"/api/orders/{oid}/start").json()["status"] == "andamento"
-            assert client.post(f"/api/orders/{oid}/start").status_code == 409
-            assert client.delete(f"/api/orders/{oid}").status_code == 409
-            assert client.post(f"/api/orders/{oid}/xyz").status_code == 404
-            store.add_order_pieces(1, 40)
-            o = client.get("/api/orders?machine_id=1").json()["orders"][0]
-            assert (o["produced"], o["remaining"], o["progress"]) == (40, 60, 40.0)
-            assert client.post(f"/api/orders/{oid}/finish").json()["status"] == "concluida"
-    finally:
-        del main.app.state.manager
+def test_molde_da_ordem_tem_que_ser_do_cliente_da_maquina(tmp_path):
+    s = MachineStore(str(tmp_path / "m.db"))
+    a1 = s.add(Machine(None, "A1", "demo", "10.0.0.1", client_id=1)).id
+    mb = s.add_mold(Mold(None, "M-B", cavities=2, client_id=2)).id
+    ma = s.add_mold(Mold(None, "M-A", cavities=2, client_id=1)).id
+    with pytest.raises(ValueError, match="outro cliente"):
+        s.add_order(_o("OP-1", machine=a1, mold_id=mb))
+    o = s.add_order(_o("OP-1", machine=a1, mold_id=ma))
+    with pytest.raises(ValueError, match="outro cliente"):
+        s.update_order(o.id, {"mold_id": mb})
+    s.close()
+
+
+def test_banco_antigo_perde_o_numero_unico_global(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "m.db")
+    s = MachineStore(path)
+    a = s.add(Machine(None, "A", "demo", "10.0.0.1", client_id=1)).id
+    b = s.add(Machine(None, "B", "demo", "10.0.0.2", client_id=2)).id
+    s.close()
+    con = sqlite3.connect(path)  # volta a tabela antiga (código único no Monitor inteiro)
+    con.executescript("DROP TABLE orders; CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      "code TEXT NOT NULL UNIQUE, product TEXT NOT NULL DEFAULT '', planned INTEGER NOT NULL, "
+                      "machine_id INTEGER NOT NULL, mold_id INTEGER, due REAL, notes TEXT NOT NULL DEFAULT '', "
+                      "status TEXT NOT NULL DEFAULT 'fila', position REAL NOT NULL DEFAULT 0, "
+                      "produced REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL, started_at REAL, finished_at REAL);")
+    con.execute("INSERT INTO orders(code, planned, machine_id, created_at, produced) VALUES ('OP-1', 10, ?, 1, 4)", (a,))
+    con.commit(); con.close()
+    s = MachineStore(path)
+    [old] = s.list_orders(a)
+    assert (old.code, old.produced) == ("OP-1", 4)
+    assert s.add_order(_o("OP-1", machine=b)).code == "OP-1"
+    s.close()

@@ -1,6 +1,7 @@
 /* Endereços do Monitor (hash):
  * #/maquinas            lista de máquinas
  * #/moldes              moldes (cliente: só os dele; equipe: todos, com filtro)
+ * #/ordens              ordens de produção (cliente: só das máquinas dele)
  * #/m/<id>/<pagina>     uma máquina (cada aba pode estar numa máquina diferente)
  * #/clientes, #/usuarios, #/registros   só conta mãe
  * #/conta              minha conta (trocar a própria senha)
@@ -8,7 +9,7 @@
 export const MACHINE_PAGE_IDS = ['geral', 'painel', 'tela', 'temperaturas', 'producao', 'paradas', 'alarmes', 'variaveis'] as const
 export type MachinePageId = typeof MACHINE_PAGE_IDS[number]
 export type AdminPageId = 'clientes' | 'usuarios' | 'registros'
-export type Route = { kind: 'maquinas' } | { kind: 'moldes' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
+export type Route = { kind: 'maquinas' } | { kind: 'moldes' } | { kind: 'ordens' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean)
@@ -19,6 +20,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'clientes' || parts[0] === 'usuarios' || parts[0] === 'registros') return { kind: parts[0] }
   if (parts[0] === 'conta') return { kind: 'conta' }
   if (parts[0] === 'moldes') return { kind: 'moldes' }
+  if (parts[0] === 'ordens') return { kind: 'ordens' }
   return { kind: 'maquinas' }
 }
 

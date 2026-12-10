@@ -1,8 +1,9 @@
 import { AlertTriangle, Gauge, Package, SlidersHorizontal, Timer } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import type { Alarms, History, Info, Live, Production, TagRow } from './api'
+import type { Alarms, History, Info, Live, Order, Production, TagRow } from './api'
 import { num, usePoll } from './api'
 import { OeeCard, OeeTable } from './OeeCard'
+import { OrderProgress } from './OrdersPage'
 import { BucketBars, mergeSeries, TrendChart } from './components/charts'
 import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './components/widgets'
 import { dateTime, duration, fmt, fmtValue } from './format'
@@ -38,6 +39,8 @@ function scrapPct(prod: Production | null) {
 export function Overview({ info, live, tokens, api }: PageProps) {
   const prod = usePoll<Production>(api('/production?hours=8'), 30000).data
   const alarms = usePoll<Alarms>(api('/alarms?hours=24'), 15000).data
+  const order = usePoll<{ orders: Order[] }>(`/api/orders?machine_id=${info.machine_id}`, 15000).data?.orders
+    .find((o) => o.status === 'andamento' || o.status === 'pausada')
   const hist = useHistory(api, ['CycleMonitor'], 480)
   const v = live?.values ?? {}
   const active = live?.status.active_alarms.length ?? 0
@@ -49,7 +52,17 @@ export function Overview({ info, live, tokens, api }: PageProps) {
 
   return (
     <div className="stack">
-      {/* Etapa B: ordem em andamento e periféricos voltam com as telas deles (por máquina) */}
+      {/* Etapa B: periféricos voltam com a tela deles (por máquina) */}
+      {order && (
+        <section className="panel order-now" aria-label="Ordem em andamento">
+          <div className="panel-head">
+            <h3>Ordem {order.code}{order.product && ` · ${order.product}`}</h3>
+            {order.status === 'pausada' && <span className="chip warn">Pausada</span>}
+            <span className="spacer" /><a className="btn link" href="#/ordens">Ver ordens</a>
+          </div>
+          <OrderProgress o={order} />
+        </section>
+      )}
       <OeeCard api={api} />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"

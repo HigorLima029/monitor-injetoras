@@ -152,6 +152,7 @@ class MachineStore(MoldMixin, ReasonMixin, OrderMixin, PeripheralMixin):
         self._conn.commit()
         self._lock = threading.Lock()
         self._migrate_molds()  # catálogo de moldes por cliente
+        self._migrate_orders()  # número da ordem único por cliente
         self.seed_reasons()
 
     def close(self) -> None:
