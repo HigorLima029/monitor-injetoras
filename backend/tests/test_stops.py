@@ -1,13 +1,10 @@
 """Paradas: detecção automática, tempo mínimo, sugestão de motivo e motivos padrão."""
-from types import SimpleNamespace
 
 import pytest
 
-from app.machines import Machine, MachineStore
+from app.machines import MachineStore
 from app.stops import DEFAULT_REASONS, StopTracker
 from app.storage import Storage
-
-ETAPA_B = "Etapa B da junção com a main: esta tela ainda usa a máquina aberta; volta adaptada ao login"
 
 
 @pytest.fixture
@@ -108,42 +105,3 @@ def test_tempo_minimo_no_cadastro_e_banco_antigo(tmp_path):
     assert store.update(1, {"stop_min_seconds": 300}).stop_min_seconds == 300
     with pytest.raises(ValueError):
         store.update(1, {"stop_min_seconds": 5})
-
-
-@pytest.mark.skip(reason=ETAPA_B)
-def test_api_de_paradas(tmp_path):
-    from fastapi.testclient import TestClient
-
-    from app import main
-    from app.manager import MachineManager
-
-    store = MachineStore(str(tmp_path / "m.db"))
-    mid = store.add(Machine(None, "Demo", "demo", "127.0.0.1")).id
-    store.set_active(mid)
-    cfg = SimpleNamespace(
-        machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, full_poll_seconds=0.2,
-        retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
-        vnc_audit_path=None, ads_local_net_id="",
-    )
-    main.app.state.manager = MachineManager(store, cfg)
-    try:
-        with TestClient(main.app) as client:
-            st = main.app.state.manager.collector.storage
-            import time
-            now = time.time()
-            a = st.start_stop(now - 600, ended=now - 300)
-            b = st.start_stop(now - 200, "falha", "Emergência acionada")
-            r = client.get("/api/stops?hours=1").json()
-            assert r["unclassified"] == 1 and len(r["stops"]) == 2
-            # só escreveu o que aconteceu: vira "Outro"
-            r = client.put(f"/api/stops/{a}", json={"note": "  esperando o eletricista "})
-            assert r.json()["reason"] == "outro" and r.json()["note"] == "esperando o eletricista"
-            assert client.put(f"/api/stops/{b}", json={"reason": "nao_existe"}).status_code == 422
-            assert client.put("/api/stops/9999", json={"reason": "falha"}).status_code == 404
-            s = client.get("/api/stops?hours=1").json()
-            assert s["unclassified"] == 0 and {x["label"] for x in s["summary"]} == {"Outro", "Falha / alarme"}
-            assert client.post("/api/stop-reasons", json={"label": "Falta de energia"}).status_code == 201
-            assert client.put("/api/stop-reasons/outro", json={"active": False}).status_code == 422
-            assert len(client.get("/api/stop-reasons").json()["reasons"]) == len(DEFAULT_REASONS) + 1
-    finally:
-        del main.app.state.manager

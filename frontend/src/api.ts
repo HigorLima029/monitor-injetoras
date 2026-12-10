@@ -415,8 +415,8 @@ export interface Stops {
   unclassified: number
 }
 
-export const classifyStop = (id: number, reason: string | null, note: string) =>
-  send<Stop>('PUT', `/api/stops/${id}`, { reason, note })
+export const classifyStop = (machineId: number, id: number, reason: string | null, note: string) =>
+  send<Stop>('PUT', `/api/machines/${machineId}/stops/${id}`, { reason, note })
 export const addStopReason = (label: string) => send<StopReason>('POST', '/api/stop-reasons', { label })
 export const updateStopReason = (code: string, changes: { label?: string; active?: boolean; planned?: boolean }) =>
   send<StopReason>('PUT', `/api/stop-reasons/${code}`, changes)

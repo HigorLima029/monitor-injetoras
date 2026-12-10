@@ -241,6 +241,112 @@ def delete_machine_image(id: int, request: Request, user: User = Depends(auth.cu
     return Response(status_code=204)
 
 
+# ---- paradas: cada máquina tem as suas; motivos numa lista só, cuidada pela equipe ----------
+class StopUpdate(BaseModel):
+    reason: str | None = None  # None = sem motivo
+    note: str | None = Field(None, max_length=2000)  # o que aconteceu (texto livre)
+
+
+class ReasonIn(BaseModel):
+    label: str = Field(max_length=80)
+
+
+class ReasonUpdate(BaseModel):
+    label: str | None = Field(None, max_length=80)
+    active: bool | None = None
+    planned: bool | None = None
+
+
+@app.get("/api/machines/{id}/stops")
+def stops(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
+    """Paradas da máquina no período, com o tempo parado somado por motivo."""
+    c = _c(user, id)
+    now = time.time()
+    since = now - hours * 3600
+    labels = _fleet().store.reason_labels()
+    rows = c.storage.stops(since)
+    by_reason: dict[str, dict] = {}
+    for r in rows:
+        end = r["ended"] or now
+        r["duration"] = max(0.0, end - r["started"])  # duração total da parada
+        r["in_period"] = max(0.0, end - max(r["started"], since))  # parte dentro do período
+        r["open"] = r["ended"] is None
+        r["reason_label"] = labels.get(r["reason"] or "", r["reason"]) if r["reason"] else None
+        key = r["reason"] or ""
+        agg = by_reason.setdefault(key, {"reason": r["reason"], "label": r["reason_label"] or "Sem motivo",
+                                         "seconds": 0.0, "count": 0})
+        agg["seconds"] += r["in_period"]
+        agg["count"] += 1
+    summary = sorted(by_reason.values(), key=lambda a: -a["seconds"])
+    return {
+        "since": since,
+        "stops": rows,
+        "summary": summary,
+        "total_seconds": sum(a["seconds"] for a in summary),
+        "unclassified": sum(1 for r in rows if not r["reason"]),
+    }
+
+
+@app.put("/api/machines/{id}/stops/{sid}")
+def classify_stop(id: int, sid: int, body: StopUpdate, request: Request, user: User = Depends(auth.current_user)):
+    """Motivo da parada: equipe e o cliente da máquina. Fica nos registros."""
+    m = _machine_or_404(user, id)
+    c = _c(user, id)
+    reason = body.reason or None
+    note = None if body.note is None else body.note.strip()[:500]
+    known = _fleet().store.reason_labels()
+    if reason is None and note:
+        reason = "outro"  # escreveu o que aconteceu sem escolher motivo: fica como Outro
+    if reason is not None and reason not in known:
+        raise HTTPException(422, "Motivo desconhecido.")
+    try:
+        r = c.storage.classify_stop(sid, reason, note)
+    except KeyError:
+        raise HTTPException(404, "Parada não encontrada.")
+    r["reason_label"] = known.get(r["reason"] or "") if r["reason"] else None
+    quando = time.strftime("%d/%m %H:%M", time.localtime(r["started"]))
+    detail = f"parada de {quando} na máquina {m.name}: {r['reason_label'] or 'sem motivo'}"
+    if r.get("note"):
+        detail += f" ({r['note'][:120]})"
+    _fleet().accounts.log("parada_classificada", user, machine_id=m.id, client_id=m.client_id,
+                          ip=auth._ip(request), detail=detail)
+    return r
+
+
+@app.get("/api/stop-reasons")
+def stop_reasons(user: User = Depends(auth.current_user)):
+    return {"reasons": _fleet().store.list_reasons()}
+
+
+def _reason_audit(request: Request, user: User, detail: str) -> None:
+    _fleet().accounts.log("cadastro", user, ip=auth._ip(request), detail=detail)
+
+
+@app.post("/api/stop-reasons", status_code=201)
+def add_stop_reason(body: ReasonIn, request: Request, user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    try:
+        r = _fleet().store.add_reason(body.label)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    _reason_audit(request, user, f"criou o motivo de parada {r['label']}")
+    return r
+
+
+@app.put("/api/stop-reasons/{code}")
+def update_stop_reason(code: str, body: ReasonUpdate, request: Request, user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    try:
+        r = _fleet().store.update_reason(code, body.label, body.active, body.planned)
+    except KeyError:
+        raise HTTPException(404, "Motivo não encontrado.")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    campos = ", ".join(k for k, v in body.model_dump().items() if v is not None) or "nada"
+    _reason_audit(request, user, f"alterou o motivo de parada {r['label']} ({campos})")
+    return r
+
+
 # ---- moldes: um catálogo por cliente ------------------------------------------------
 class MoldIn(BaseModel):
     code: str = Field(max_length=60)

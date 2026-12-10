@@ -5,7 +5,7 @@
  * #/clientes, #/usuarios, #/registros   só conta mãe
  * #/conta              minha conta (trocar a própria senha)
  */
-export const MACHINE_PAGE_IDS = ['geral', 'painel', 'tela', 'temperaturas', 'producao', 'alarmes', 'variaveis'] as const
+export const MACHINE_PAGE_IDS = ['geral', 'painel', 'tela', 'temperaturas', 'producao', 'paradas', 'alarmes', 'variaveis'] as const
 export type MachinePageId = typeof MACHINE_PAGE_IDS[number]
 export type AdminPageId = 'clientes' | 'usuarios' | 'registros'
 export type Route = { kind: 'maquinas' } | { kind: 'moldes' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
