@@ -210,6 +210,13 @@ def seed_profile(storage: Storage, p: DemoProfile, days: float = 7, now: float |
             storage.open_alarm(tag, a)
             storage.close_alarm(tag, b)
         storage.start_stop(a, reason, labels.get(reason, ""), ended=b)
+    # ajustes de parâmetros feitos no painel (antes -> depois): um punhado por dia, dentro do período
+    ajustes = [("BackPress", 8.0, 10.0), ("TempZ3", 245.0, 250.0), ("Hold1Pres", 60.0, 65.0), ("CoolTime", 12.0, 10.5)]
+    for d in range(int(days) + 1):
+        ts = now - d * 86400 - rng.uniform(1, 20) * 3600
+        if start < ts < now - 60:
+            tag, old, new = ajustes[d % len(ajustes)]
+            storage.add_param_changes(ts, [(tag, old, new) if d % 2 == 0 else (tag, new, old)])
 
 
 def seed_machine_extras(store, machine_id: int, p: DemoProfile, now: float | None = None) -> None:

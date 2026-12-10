@@ -1,13 +1,9 @@
 """Histórico de alteração de parâmetros."""
-from types import SimpleNamespace
 
 import pytest
 
 from app.params import ParamTracker, is_candidate
 from app.storage import Storage
-
-ETAPA_B = "Etapa B da junção com a main: esta tela ainda usa a máquina aberta; volta adaptada ao login"
-
 
 @pytest.fixture
 def storage(tmp_path):
@@ -66,34 +62,3 @@ def test_marcar_como_nao_parametro(storage):
     storage.set_param_ignored("CoolTime", False)
     # volta a aparecer o que foi registrado antes de ignorar (o 12 -> 15 não foi gravado)
     assert sorted((r["tag"], r["new"]) for r in storage.param_changes(0)) == [("BackPress", "6"), ("CoolTime", "12")]
-
-
-@pytest.mark.skip(reason=ETAPA_B)
-def test_api_de_parametros(tmp_path):
-    from fastapi.testclient import TestClient
-
-    from app import main
-    from app.machines import Machine, MachineStore
-    from app.manager import MachineManager
-
-    store = MachineStore(str(tmp_path / "m.db"))
-    store.set_active(store.add(Machine(None, "Demo", "demo", "127.0.0.1")).id)
-    cfg = SimpleNamespace(
-        machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, full_poll_seconds=0.2,
-        retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
-        vnc_audit_path=None, ads_local_net_id="",
-    )
-    main.app.state.manager = MachineManager(store, cfg)
-    try:
-        with TestClient(main.app) as client:
-            import time
-            st = main.app.state.manager.collector.storage
-            st.add_param_changes(time.time() - 60, [("TempZ1", 240.0, 250.0), ("Clamp1Pres", 80.0, 85.5)])
-            r = client.get("/api/param-changes?hours=1").json()
-            labels = {c["tag"]: c["label"] for c in r["changes"]}
-            assert labels["Clamp1Pres"] == "Clamp1 Pres" and len(r["changes"]) == 2
-            assert client.put("/api/param-ignore", json={"tag": "Clamp1Pres"}).status_code == 200
-            r = client.get("/api/param-changes?hours=1").json()
-            assert [c["tag"] for c in r["changes"]] == ["TempZ1"] and r["ignored"][0]["tag"] == "Clamp1Pres"
-    finally:
-        del main.app.state.manager

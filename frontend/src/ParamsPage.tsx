@@ -7,15 +7,15 @@ import { dateTime } from './format'
 const PERIODS = [{ h: 24, label: '24 h' }, { h: 24 * 7, label: '7 dias' }]
 
 /** Histórico de ajustes feitos no painel: qual parâmetro, de quanto para quanto e quando. */
-export function ParamsPage() {
+export function ParamsPage({ machineId, api }: { machineId: number; api: (path: string) => string }) {
   const [hours, setHours] = useState(24)
   const [q, setQ] = useState('')
-  const { data, error, reload } = usePoll<ParamChanges>(`/api/param-changes?hours=${hours}`, 30000)
+  const { data, error, reload } = usePoll<ParamChanges>(api(`/param-changes?hours=${hours}`), 30000)
   const [showIgnored, setShowIgnored] = useState(false)
   const [err, setErr] = useState<string[]>([])
   const toggle = async (tag: string, ignored: boolean) => {
     setErr([])
-    try { await setParamIgnored(tag, ignored); reload() } catch (e) { setErr(e instanceof ApiError ? e.messages : [String(e)]) }
+    try { await setParamIgnored(machineId, tag, ignored); reload() } catch (e) { setErr(e instanceof ApiError ? e.messages : [String(e)]) }
   }
   const term = q.trim().toLowerCase()
   const list = (data?.changes ?? []).filter((c) => !term || c.label.toLowerCase().includes(term) || c.tag.toLowerCase().includes(term))

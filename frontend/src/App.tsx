@@ -1,6 +1,6 @@
 import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
-  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle } from 'lucide-react'
+  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
@@ -18,6 +18,7 @@ import { useTheme, type ThemeChoice } from './theme'
 import { MoldsPage } from './MoldsPage'
 import { StopsPage } from './StopsPage'
 import { OrdersPage } from './OrdersPage'
+import { ParamsPage } from './ParamsPage'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
@@ -29,6 +30,7 @@ const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render
   { id: 'temperaturas', label: 'Temperaturas', icon: <Thermometer size={18} />, render: (p) => <Temperatures {...p} /> },
   { id: 'producao', label: 'Produção', icon: <Package size={18} />, render: (p) => <ProductionPage {...p} /> },
   { id: 'paradas', label: 'Paradas', icon: <PauseCircle size={18} />, render: (p) => <StopsPage key={p.info.machine_id} machineId={p.info.machine_id} api={p.api} canEditReasons={isStaff(p.me) && !p.asClient} /> },
+  { id: 'parametros', label: 'Parâmetros', icon: <SlidersHorizontal size={18} />, render: (p) => <ParamsPage key={p.info.machine_id} machineId={p.info.machine_id} api={p.api} /> },
   { id: 'alarmes', label: 'Alarmes', icon: <AlertTriangle size={18} />, render: (p) => <AlarmsPage {...p} /> },
   { id: 'variaveis', label: 'Variáveis', icon: <ListTree size={18} />, render: (p) => <Variables {...p} /> },
 ]

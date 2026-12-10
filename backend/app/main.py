@@ -601,6 +601,46 @@ def order_action(id: int, action: str, request: Request, body: OrderMove | None 
     return _order_reply(o)
 
 
+# ---- histórico de parâmetros (só leitura da máquina) ----------------------------------------
+class ParamIgnore(BaseModel):
+    tag: str = Field(max_length=120)
+    ignored: bool = True
+
+
+def _param_label(tag: str) -> str:
+    meta = KPI_META.get(tag)
+    return meta["label"] if meta else humanize(tag)
+
+
+@app.get("/api/machines/{id}/param-changes")
+def param_changes(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
+    """Alterações de parâmetros da máquina (antes -> depois), mais recentes primeiro."""
+    st = _c(user, id).storage
+    rows = st.param_changes(time.time() - hours * 3600)
+    for r in rows:
+        r["label"] = _param_label(r["tag"])
+    return {"changes": rows, "ignored": sorted(({"tag": t, "label": _param_label(t)} for t in st.ignored_params()),
+                                              key=lambda x: x["label"])}
+
+
+@app.put("/api/machines/{id}/param-ignore")
+def param_ignore(id: int, body: ParamIgnore, request: Request, user: User = Depends(auth.current_user)):
+    """Esconde (ou volta a mostrar) uma variável no histórico desta máquina: equipe e o cliente dela.
+    Não mexe na máquina: só muda o que o Monitor lista."""
+    m = _machine_or_404(user, id)
+    st = _c(user, id).storage
+    tag = body.tag.strip()
+    if not tag:
+        raise HTTPException(422, "Informe a variável.")
+    was = tag in st.ignored_params()
+    st.set_param_ignored(tag, body.ignored)
+    if was != body.ignored:
+        verb = "parou de acompanhar" if body.ignored else "voltou a acompanhar"
+        _fleet().accounts.log("cadastro", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
+                              detail=f"{verb} {_param_label(tag)} na máquina {m.name}")
+    return {"tag": tag, "ignored": body.ignored}
+
+
 # ---- moldes: um catálogo por cliente ------------------------------------------------
 class MoldIn(BaseModel):
     code: str = Field(max_length=60)
