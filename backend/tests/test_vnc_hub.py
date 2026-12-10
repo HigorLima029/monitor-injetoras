@@ -640,3 +640,23 @@ def test_rotas_antigas_da_tela_sairam(tela, client_as):
     mae = client_as("mae")
     assert mae.get("/api/vnc/status", params={"machine": mid}).status_code == 404
     assert mae.post(f"/api/vnc/control?machine={mid}", json={"sid": "x", "action": "take"}).status_code in (404, 405)
+
+
+def test_status_conta_o_que_o_painel_mandou(panel):
+    """Diagnóstico: tamanho, formato nativo de cor, versão e quanto de imagem chegou do painel."""
+    async def run():
+        f = await _hub(panel.port)
+        try:
+            v = await Viewer.connect(f.port["view"])
+            await v.frame()
+            await _until(lambda: f.hub.panel_info.get("updates", 0) >= 1)
+            info = f.hub.status()["panel"]["info"]
+            assert (info["width"], info["height"]) == (8, 6)
+            assert info["version"] == "3.3"
+            assert info["native"] == {"bpp": 16, "depth": 16, "big_endian": False, "true_colour": True}
+            assert info["updates"] >= 1 and info["bytes"] >= 8 * 6 * 4
+            assert info["first_image_seconds"] is not None
+            v.close()
+        finally:
+            await f.close()
+    asyncio.run(run())

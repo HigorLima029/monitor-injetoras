@@ -310,6 +310,8 @@ class VncHub:
         self.idle_grace, self.connect_timeout, self.min_interval = idle_grace, connect_timeout, min_interval
         self.sessions: dict[str, Session] = {}
         self.fb: Framebuffer | None = None
+        # diagnóstico do que o painel mandou na última ligação (aparece no status e no terminal)
+        self.panel_info: dict = {}
         self.controller: Session | None = None
         self.mode = "view"
         self.state = "idle"  # idle | connecting | connected | error
@@ -462,7 +464,7 @@ class VncHub:
         s = self.sessions.get(sid) if sid else None
         c = self.controller
         out = {
-            "panel": {"state": self.state, "mode": self.mode, "error": self.error},
+            "panel": {"state": self.state, "mode": self.mode, "error": self.error, "info": self.panel_info},
             "viewers": sum(1 for x in self.sessions.values() if x.ready),
             "role": s.role if s else None,
             "control_available": bool(self.control_password),
@@ -574,9 +576,18 @@ class VncHub:
                 raise VncError(f"o painel recusou a senha {reason}".strip())
         writer.write(b"\x01")  # ClientInit compartilhado
         width, height = struct.unpack(">HH", await reader.readexactly(4))
-        await reader.readexactly(16)  # formato nativo do painel (trocamos logo abaixo)
+        native = await reader.readexactly(16)  # formato nativo do painel (trocamos logo abaixo)
         name_len = struct.unpack(">I", await reader.readexactly(4))[0]
-        await reader.readexactly(name_len)
+        name = (await reader.readexactly(name_len)).decode("latin-1", "replace")
+        bpp, depth, big, true_colour = native[0], native[1], bool(native[2]), bool(native[3])
+        self.panel_info = {
+            "width": width, "height": height, "name": name[:60], "version": f"{version[0]}.{version[1]}",
+            "native": {"bpp": bpp, "depth": depth, "big_endian": big, "true_colour": true_colour},
+            "updates": 0, "rects": 0, "bytes": 0, "connected_at": time.time(), "first_image_seconds": None,
+        }
+        log.info("VNC [%s]: painel %dx%d, VNC %d.%d, cor nativa %d bits (profundidade %d, %s, %s), nome %r",
+                 self.audit_label or self.name, width, height, version[0], version[1], bpp, depth,
+                 "big-endian" if big else "little-endian", "true colour" if true_colour else "paleta", name[:60])
         if self.fb is None or (self.fb.width, self.fb.height) != (width, height):
             self.fb = Framebuffer(width, height)
             for s in self.sessions.values():
@@ -609,6 +620,15 @@ class VncHub:
                             s.wake.set()
                     else:
                         raise VncError(f"o painel mandou um formato de imagem inesperado ({enc})")
+                info = self.panel_info
+                if info:
+                    info["updates"] += 1
+                    info["rects"] += n
+                    info["bytes"] += sum(w * h * 4 for (_, _, w, h) in changed)
+                    if info["first_image_seconds"] is None and changed:
+                        info["first_image_seconds"] = round(time.time() - info["connected_at"], 2)
+                        log.info("VNC [%s]: primeira imagem do painel em %.1f s (%d retângulos, %d KB)",
+                                 self.audit_label or self.name, info["first_image_seconds"], n, info["bytes"] // 1024)
                 if changed:
                     for s in self.sessions.values():
                         if s.ready:
