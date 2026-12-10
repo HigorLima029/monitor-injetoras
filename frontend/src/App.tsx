@@ -1,7 +1,6 @@
 import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
-  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users,
-} from 'lucide-react'
+  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
@@ -16,6 +15,7 @@ import { TelaAoVivo } from './TelaAoVivo'
 import { ago } from './format'
 import { AlarmsPage, Overview, ProductionPage, Temperatures, Variables, type PageProps } from './pages'
 import { useTheme, type ThemeChoice } from './theme'
+import { MoldsPage } from './MoldsPage'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
@@ -81,7 +81,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
   // página de administração só para a conta mãe: os outros voltam para Máquinas
   useEffect(() => {
-    if (route.kind !== 'm' && route.kind !== 'maquinas' && route.kind !== 'conta' && me.role !== 'mae') window.location.hash = '#/maquinas'
+    if (route.kind !== 'm' && route.kind !== 'maquinas' && route.kind !== 'conta' && route.kind !== 'moldes' && me.role !== 'mae') window.location.hash = '#/maquinas'
   }, [route, me.role])
 
   const infoUrl = machineId === null ? null : machineUrl(machineId, '/info', viewAsClient)
@@ -118,6 +118,9 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <div className="nav">
           <a href="#/maquinas" aria-current={route.kind === 'maquinas' ? 'page' : undefined}>
             <Server size={18} />Máquinas
+          </a>
+          <a href="#/moldes" aria-current={route.kind === 'moldes' ? 'page' : undefined}>
+            <Boxes size={18} />Moldes
           </a>
           {route.kind === 'm' && current && (
             <>
@@ -156,6 +159,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
       <main className="main">
         {route.kind === 'maquinas' && <MachinesPage me={me} />}
+        {route.kind === 'moldes' && <MoldsPage me={me} />}
 
         {route.kind === 'conta' && <MyAccountPage me={me} />}
         {me.role === 'mae' && route.kind === 'clientes' && <ClientsPage />}

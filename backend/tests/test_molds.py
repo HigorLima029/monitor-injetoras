@@ -8,7 +8,6 @@ from app.machines import Machine, MachineStore
 from app.molds import Mold
 from app.storage import Storage
 
-ETAPA_B = "Etapa B da junção com a main: esta tela ainda usa a máquina aberta; volta adaptada ao login"
 
 
 @pytest.fixture
@@ -124,43 +123,6 @@ def test_total_de_pecas_continua_depois_de_reiniciar(tmp_path):
     assert c2.piece_count == 8  # não volta a zero (nem dá salto) ao reconectar
 
 
-@pytest.mark.skip(reason=ETAPA_B)
-def test_api_de_moldes(tmp_path):
-    from types import SimpleNamespace
-
-    from fastapi.testclient import TestClient
-
-    from app import main
-    from app.manager import MachineManager
-
-    store = MachineStore(str(tmp_path / "m.db"))
-    store.add(Machine(None, "Demo", "demo", "127.0.0.1"))
-    cfg = SimpleNamespace(
-        machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, full_poll_seconds=0.2,
-        retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
-        vnc_audit_path=None, ads_local_net_id="",
-    )
-    main.app.state.manager = MachineManager(store, cfg)
-    try:
-        with TestClient(main.app) as client:
-            r = client.post("/api/molds", json={"code": "9000001", "name": "Copinho", "cavities": 16})
-            assert r.status_code == 201, r.text
-            mold_id = r.json()["id"]
-            assert client.post("/api/molds", json={"code": "9000001"}).status_code == 422
-            r = client.put("/api/machines/1/mold", json={"mold_id": mold_id})
-            assert r.status_code == 200 and r.json()["current"]["active_cavities"] == 16
-            assert client.delete(f"/api/molds/{mold_id}").status_code == 409
-            lst = client.get("/api/molds").json()["molds"]
-            assert lst[0]["mounted_on"]["machine_id"] == 1
-            assert client.get("/api/machines").json()["machines"][0]["mold"]["mold_code"] == "9000001"
-            r = client.put("/api/machines/1/mold", json={"mold_id": None})
-            assert r.json()["current"] is None and len(r.json()["history"]) == 1
-            assert client.delete(f"/api/molds/{mold_id}").status_code == 204
-            assert client.put("/api/machines/99/mold", json={"mold_id": None}).status_code == 404
-    finally:
-        del main.app.state.manager
-
-
 def test_producao_por_hora_usa_pecas_e_cai_nos_ciclos_no_historico_antigo(tmp_path):
     from app.main import _pieces_per_bucket
 
@@ -172,3 +134,69 @@ def test_producao_por_hora_usa_pecas_e_cai_nos_ciclos_no_historico_antigo(tmp_pa
     storage.add_samples(3600 * 2 + 9, {"ProductionCount": 115.0, "PieceCount": 80.0})
     per = dict((b, v) for b, v in _pieces_per_bucket(storage, 0, 3600))
     assert per[3600] == 10 and per[7200] == 80
+
+
+# ---- um catálogo de moldes por cliente --------------------------------------------
+def test_codigo_unico_dentro_de_cada_cliente(store):
+    store.add_mold(Mold(None, "M-01", client_id=1))
+    store.add_mold(Mold(None, "M-01", client_id=2))  # outro cliente: pode repetir o código
+    with pytest.raises(ValueError, match="já existe"):
+        store.add_mold(Mold(None, "M-01", client_id=1))
+    store.add_mold(Mold(None, "M-01"))  # sem cliente (equipe)
+    with pytest.raises(ValueError, match="já existe"):
+        store.add_mold(Mold(None, "M-01"))
+
+
+def test_lista_de_moldes_por_cliente(store):
+    store.add_mold(Mold(None, "A", client_id=1))
+    store.add_mold(Mold(None, "B", client_id=2))
+    store.add_mold(Mold(None, "C"))
+    assert [m.code for m in store.list_molds(client_id=1)] == ["A"]
+    assert [m.code for m in store.list_molds()] == ["A", "B", "C"]
+
+
+def test_banco_antigo_ganha_cliente_nos_moldes(tmp_path):
+    """Tabela da main (código único no Monitor inteiro): vira código único por cliente; o molde
+    montado numa máquina passa para o cliente dela, os outros ficam sem cliente."""
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE molds (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, "
+        "name TEXT NOT NULL DEFAULT '', cavities INTEGER NOT NULL DEFAULT 1, "
+        "active_cavities INTEGER NOT NULL DEFAULT 1, notes TEXT NOT NULL DEFAULT '', std_cycle REAL);"
+        "INSERT INTO molds(code, cavities, active_cavities) VALUES ('M-01', 4, 4), ('M-02', 2, 2);")
+    con.close()
+    st = MachineStore(path)
+    mid = st.add(Machine(None, "Inj", "demo", "127.0.0.1", client_id=5)).id
+    st.close()
+    # montagem feita na main (antes do cliente nos moldes): gravada direto, como estaria no banco
+    con = sqlite3.connect(path)
+    assert "client_id" in {r[1] for r in con.execute("PRAGMA table_info(molds)")}
+    con.execute("INSERT INTO mold_mounts(machine_id, mold_id, mold_code, active_cavities, mounted_at) "
+                "SELECT ?, id, code, active_cavities, 1 FROM molds WHERE code='M-01'", (mid,))
+    con.commit()
+    con.close()
+    st = MachineStore(path)
+    by_code = {m.code: m for m in st.list_molds()}
+    assert by_code["M-01"].client_id == 5 and by_code["M-02"].client_id is None
+    assert st.mounted_mold(mid)["mold_code"] == "M-01"  # montagem preservada
+    st.add_mold(Mold(None, "M-01", client_id=9))  # código antigo agora repete em outro cliente
+    st.close()
+
+
+def test_molde_so_monta_em_maquina_do_mesmo_cliente(tmp_path):
+    st = MachineStore(str(tmp_path / "c.db"))
+    m1 = st.add(Machine(None, "Do cliente 1", "demo", "127.0.0.1", client_id=1)).id
+    prep = st.add(Machine(None, "Em preparação", "demo", "127.0.0.2")).id
+    do1 = st.add_mold(Mold(None, "A", client_id=1)).id
+    do2 = st.add_mold(Mold(None, "B", client_id=2)).id
+    sem = st.add_mold(Mold(None, "C")).id
+    assert st.mount_mold(m1, do1)["mold_code"] == "A"
+    for mold in (do2, sem):
+        with pytest.raises(ValueError, match="outro cliente"):
+            st.mount_mold(m1, mold)
+    assert st.mount_mold(prep, sem)["mold_code"] == "C"  # em preparação: molde sem cliente
+    with pytest.raises(ValueError, match="outro cliente"):
+        st.mount_mold(prep, do2)
+    st.close()

@@ -126,6 +126,8 @@ export interface Mold {
   active_cavities: number
   notes: string
   std_cycle: number | null
+  client_id: number | null
+  client_name?: string | null
   mounted_on?: { machine_id: number; machine_name: string } | null
 }
 
@@ -141,7 +143,7 @@ export interface MoldMount {
   removed_at: number | null
 }
 
-export type MoldInput = { code: string; name: string; cavities: number; active_cavities?: number | null; notes: string; std_cycle: number | null }
+export type MoldInput = { code: string; name: string; cavities: number; active_cavities?: number | null; notes: string; std_cycle: number | null; client_id?: number | null }
 
 /**
  * Campos enviados ao cadastrar/editar; senha em branco = não enviar (o servidor mantém a atual).

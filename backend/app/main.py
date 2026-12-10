@@ -18,6 +18,7 @@ from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
 from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settings
+from .molds import Mold
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
@@ -240,6 +241,162 @@ def delete_machine_image(id: int, request: Request, user: User = Depends(auth.cu
     return Response(status_code=204)
 
 
+# ---- moldes: um catálogo por cliente ------------------------------------------------
+class MoldIn(BaseModel):
+    code: str = Field(max_length=60)
+    name: str = Field("", max_length=120)
+    cavities: int = 1
+    active_cavities: int | None = None
+    notes: str = Field("", max_length=500)
+    std_cycle: float | None = None
+    client_id: int | None = None  # equipe escolhe (None = sem cliente); cliente: sempre o dele
+
+
+class MoldUpdate(BaseModel):
+    code: str | None = Field(None, max_length=60)
+    name: str | None = Field(None, max_length=120)
+    cavities: int | None = None
+    active_cavities: int | None = None
+    notes: str | None = Field(None, max_length=500)
+    std_cycle: float | None = None
+    client_id: int | None = None
+
+
+class MountIn(BaseModel):
+    mold_id: int | None = None  # None = retirar o molde
+
+
+MOLDE_NAO_ENCONTRADO = "Molde não encontrado."
+
+
+def _mold_visible(user: User, mold: Mold) -> bool:
+    return user.role != "cliente" or (user.client_id is not None and mold.client_id == user.client_id)
+
+
+def _mold_or_404(user: User, id: int) -> Mold:
+    mold = _fleet().store.get_mold(id)
+    if mold is None or not _mold_visible(user, mold):
+        raise HTTPException(404, MOLDE_NAO_ENCONTRADO)
+    return mold
+
+
+def _mold_view(mold: Mold, mounted: dict) -> dict:
+    return {**mold.public(), "client_name": _client_name(_fleet(), mold.client_id),
+            "mounted_on": mounted.get(mold.id)}
+
+
+def _mounted_map(user: User) -> dict:
+    """molde -> máquina onde está montado (só máquinas que o usuário vê)."""
+    store, out = _fleet().store, {}
+    for m in store.list():
+        if not _visible(user, m):
+            continue
+        cur = store.mounted_mold(m.id)
+        if cur and cur["mold_id"] is not None:
+            out[cur["mold_id"]] = {"machine_id": m.id, "machine_name": m.name}
+    return out
+
+
+def _mold_audit(request: Request, user: User, mold: Mold, detail: str) -> None:
+    _fleet().accounts.log("cadastro", user, client_id=mold.client_id, ip=auth._ip(request), detail=detail)
+
+
+@app.get("/api/molds")
+def list_molds(client_id: int | None = None, user: User = Depends(auth.current_user)):
+    """Equipe: todos ou um cliente (`client_id=0` = sem cliente). Cliente: só os dele."""
+    store = _fleet().store
+    if user.role == "cliente":
+        molds = store.list_molds(client_id=user.client_id) if user.client_id is not None else []
+    else:
+        molds = store.list_molds(client_id=client_id or None)
+        if client_id == 0:
+            molds = [m for m in molds if m.client_id is None]
+    mounted = _mounted_map(user)
+    return {"molds": [_mold_view(m, mounted) for m in molds]}
+
+
+@app.post("/api/molds", status_code=201)
+def add_mold(body: MoldIn, request: Request, user: User = Depends(auth.current_user)):
+    data = body.model_dump()
+    if user.role == "cliente":
+        data["client_id"] = user.client_id
+    else:
+        _check_client(data["client_id"])
+    try:
+        mold = _fleet().store.add_mold(Mold(None, **data))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    _mold_audit(request, user, mold, f"criou o molde {mold.code} ({mold.cavities} cavidades)")
+    return _mold_view(mold, {})
+
+
+@app.put("/api/molds/{id}")
+def update_mold(id: int, body: MoldUpdate, request: Request, user: User = Depends(auth.current_user)):
+    cur = _mold_or_404(user, id)
+    changes = body.model_dump(exclude_unset=True)
+    for k in ("code", "cavities"):
+        if k in changes and changes[k] is None:
+            raise HTTPException(422, f"{k} não pode ficar vazio")
+    store = _fleet().store
+    if "client_id" in changes and changes["client_id"] != cur.client_id:
+        if user.role == "cliente":
+            raise HTTPException(403, "Só a equipe muda o cliente do molde.")
+        _check_client(changes["client_id"])
+        if store._machines_with_mold(id):
+            raise HTTPException(409, "Retire o molde da máquina antes de mudar o cliente dele.")
+    elif "client_id" in changes:
+        changes.pop("client_id")
+    try:
+        mold = store.update_mold(id, changes)
+    except KeyError:
+        raise HTTPException(404, MOLDE_NAO_ENCONTRADO)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    campos = ", ".join(sorted(changes)) or "nada"
+    _mold_audit(request, user, mold, f"alterou o molde {mold.code} ({campos})")
+    return _mold_view(mold, _mounted_map(user))
+
+
+@app.delete("/api/molds/{id}", status_code=204)
+def delete_mold(id: int, request: Request, user: User = Depends(auth.current_user)):
+    mold = _mold_or_404(user, id)
+    try:
+        _fleet().store.delete_mold(id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    _mold_audit(request, user, mold, f"apagou o molde {mold.code}")
+    return Response(status_code=204)
+
+
+@app.get("/api/machines/{id}/mold")
+def machine_mold(id: int, user: User = Depends(auth.current_user)):
+    _machine_or_404(user, id)
+    store = _fleet().store
+    return {"current": store.mounted_mold(id), "history": store.mold_history(id)}
+
+
+@app.put("/api/machines/{id}/mold")
+def mount_mold(id: int, body: MountIn, request: Request, user: User = Depends(auth.current_user)):
+    """Troca o molde montado (equipe e o cliente da máquina). Fica no histórico e nos registros."""
+    m = _machine_or_404(user, id)
+    store = _fleet().store
+    if body.mold_id is not None:
+        mold = store.get_mold(body.mold_id)
+        if mold is None or not _mold_visible(user, mold):
+            raise HTTPException(422, MOLDE_NAO_ENCONTRADO)
+    before = store.mounted_mold(id)
+    try:
+        current = store.mount_mold(id, body.mold_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)[:1].upper() + str(exc)[1:] + ".")
+    if (before or {}).get("mold_id") != (current or {}).get("mold_id"):
+        detail = (f"montou o molde {current['mold_code']} na máquina {m.name}" if current
+                  else f"retirou o molde {before['mold_code']} da máquina {m.name}")
+        _fleet().accounts.log("molde_trocado", user, machine_id=m.id, client_id=m.client_id,
+                              ip=auth._ip(request), detail=detail)
+    return {"current": current, "history": store.mold_history(id)}
+
+
 @app.get("/api/machines")
 def list_machines(client_id: int | None = None, user: User = Depends(auth.current_user)):
     """`client_id=0` = máquinas em preparação (sem cliente)."""
@@ -249,7 +406,8 @@ def list_machines(client_id: int | None = None, user: User = Depends(auth.curren
             continue
         if client_id is not None and (m.client_id or 0) != client_id:
             continue
-        out.append({**_machine_view(user, m), "image_v": _image_version(m.id)})
+        out.append({**_machine_view(user, m), "image_v": _image_version(m.id),
+                    "mold": _fleet().store.mounted_mold(m.id)})
     return {"machines": out}
 
 
@@ -274,9 +432,13 @@ async def update_machine(id: int, body: MachineUpdate, request: Request,
     before = _machine_or_404(user, id)
     _require(user, "mae")
     changes = body.model_dump(exclude_unset=True)
+    mold_to_move = None
     if "client_id" in changes:
         _check_client(changes["client_id"])
+        mold_to_move = _mold_follows_machine(before, changes["client_id"])
     try:
+        if mold_to_move is not None:  # molde sem cliente montado: vai junto com a máquina
+            fleet.store.update_mold(mold_to_move, {"client_id": changes["client_id"]})
         m = fleet.store.update(id, changes)
     except KeyError:
         raise HTTPException(404, NAO_ENCONTRADA)
@@ -300,6 +462,22 @@ async def delete_machine(id: int, request: Request, user: User = Depends(auth.cu
     _audit(request, user, m, f"apagou a máquina {m.name} ({_client_label(m)})")
     await fleet.remove(id)
     return Response(status_code=204)
+
+
+def _mold_follows_machine(m: Machine, new_client: int | None) -> int | None:
+    """Ao mudar o cliente da máquina, o molde montado precisa ser do mesmo cliente.
+    Molde sem cliente vai junto (devolve o id dele); molde de outro cliente bloqueia."""
+    if new_client == m.client_id:
+        return None
+    cur = _fleet().store.mounted_mold(m.id)
+    if not cur or cur["mold_id"] is None:
+        return None
+    mold = _fleet().store.get_mold(cur["mold_id"])
+    if mold is None or mold.client_id == new_client:
+        return None
+    if mold.client_id is None:
+        return mold.id
+    raise HTTPException(409, f"Retire o molde {mold.code} da máquina antes de mudar o cliente dela: o molde é de outro cliente.")
 
 
 def _check_client(client_id: int | None) -> None:

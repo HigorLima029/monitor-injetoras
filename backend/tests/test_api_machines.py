@@ -396,7 +396,7 @@ def test_cliente_nao_recebe_dados_de_conexao(multi):
     cli = multi.client_as("cliente", multi.ca)
     ms = cli.get("/api/machines").json()["machines"]
     assert [m["id"] for m in ms] == [multi.ma]
-    assert set(ms[0]) == {"id", "name", "kind", "profile", "client_id", "client_name", "status", "vnc", "image_v"}
+    assert set(ms[0]) == {"id", "name", "kind", "profile", "client_id", "client_name", "status", "vnc", "image_v", "mold"}
     assert ms[0]["client_name"] == "Cliente A"
     info = cli.get(f"/api/machines/{multi.ma}/info").json()
     _sem_conexao(info)

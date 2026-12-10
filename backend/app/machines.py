@@ -151,6 +151,7 @@ class MachineStore(MoldMixin, ReasonMixin, OrderMixin, PeripheralMixin):
                     self._conn.execute("UPDATE stop_reasons SET planned=1 WHERE code IN ('intervalo','manutencao','desligada')")
         self._conn.commit()
         self._lock = threading.Lock()
+        self._migrate_molds()  # catálogo de moldes por cliente
         self.seed_reasons()
 
     def close(self) -> None:
