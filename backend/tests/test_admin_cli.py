@@ -188,3 +188,19 @@ def test_tem_mae_responde_pelo_codigo_de_saida():
     store.add_user("higor", "Higor", "mae", SENHA, totp_secret="JBSWY3DPEHPK3PXP")
     rc, out = run(["tem-mae"], store)
     assert rc == 0 and out == ""
+
+
+def test_criar_mae_mostra_qr_code_para_escanear():
+    """O app autenticador lê o QR do terminal: ninguém precisa digitar o segredo enorme."""
+    import segno
+
+    from app.security import otpauth_uri
+
+    store = AccountStore(":memory:")
+    rc, out = run(["criar-mae", "--usuario", "higor", "--nome", "Higor"], store,
+                  senhas=(SENHA, SENHA), codigo="000000")
+    secret = secret_from(out)
+    esperado = io.StringIO()
+    segno.make(otpauth_uri(secret, "higor"), error="m").terminal(out=esperado, compact=True)
+    assert esperado.getvalue() in out
+    assert "Escaneie o QR code" in out

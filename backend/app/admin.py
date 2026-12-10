@@ -31,13 +31,27 @@ def _ask_password(getpass, role: str, out) -> str | None:
     return pw
 
 
+def _print_qr(uri: str, out) -> None:
+    """QR code no próprio terminal: o app autenticador cadastra a conta pela câmera."""
+    try:
+        import segno
+    except ImportError:  # sem o pacote: fica só o segredo para digitar
+        print("(Para ver o QR code aqui: backend/.venv/bin/pip install segno)", file=out)
+        return
+    print("Escaneie o QR code com o app (adicionar conta > ler QR code):", file=out)
+    segno.make(uri, error="m").terminal(out=out, compact=True)
+
+
 def _confirm_totp(username: str, ask, out) -> str | None:
     """Mostra um segredo novo e só o devolve se o usuário provar que o cadastrou."""
     secret = new_totp_secret()
     print("Cadastre no app autenticador do celular (Google Authenticator, "
           "Microsoft Authenticator...).", file=out)
+    uri = otpauth_uri(secret, username)
+    _print_qr(uri, out)
+    print("Se a câmera não ler, adicione a conta à mão com este segredo:", file=out)
     print(f"Segredo: {secret}", file=out)
-    print(f"Endereço otpauth: {otpauth_uri(secret, username)}", file=out)
+    print(f"Endereço otpauth: {uri}", file=out)
     code = (ask("Digite o código de 6 dígitos mostrado no app: ") or "").strip()
     if not verify_totp(secret, code, time.time()):
         print("Código incorreto. Nada foi gravado.", file=out)
