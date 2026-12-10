@@ -1,7 +1,7 @@
 import { ArrowDownRight, ArrowUpRight, Trophy } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { usePoll } from './api'
+import { usePoll, type ClientRow } from './api'
 import { duration, fmt } from './format'
 import type { Tokens } from './theme'
 
@@ -35,10 +35,13 @@ function weakest(r: Row): string {
   return parts.reduce((a, b) => (b.v < a.v ? b : a)).k
 }
 
-export function ComparePage({ tokens }: { tokens: Tokens }) {
+export function ComparePage({ tokens, staff }: { tokens: Tokens; staff: boolean }) {
   const [period, setPeriod] = useState<Period>('7d')
+  // equipe pode olhar um cliente só; o cliente já recebe só as máquinas dele
+  const [clientFilter, setClientFilter] = useState('')
+  const clients = usePoll<ClientRow[]>(staff ? '/api/clients' : null, 60000).data ?? []
   const [sort, setSort] = useState<SortKey>('oee')
-  const { data, error } = usePoll<Data>(`/api/compare?period=${period}`, 30000)
+  const { data, error } = usePoll<Data>(`/api/compare?period=${period}${staff && clientFilter ? `&client_id=${clientFilter}` : ''}`, 30000)
 
   const rows = useMemo(() => {
     const r = [...(data?.machines ?? [])]
@@ -72,8 +75,17 @@ export function ComparePage({ tokens }: { tokens: Tokens }) {
       <header className="compare-head">
         <div>
           <h2>Comparar máquinas</h2>
-          <p className="muted small">Todas as máquinas no mesmo período. Os números de cada uma vêm do histórico dela.</p>
+          <p className="muted small">{staff ? 'Todas as máquinas' : 'As suas máquinas'} no mesmo período. Os números de cada uma vêm do histórico dela.</p>
         </div>
+        {staff && (
+          <label className="field inline">
+            <span>Cliente</span>
+            <select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+              <option value="">Todos</option>
+              {clients.map((c) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+            </select>
+          </label>
+        )}
         <div className="seg" role="group" aria-label="Período">
           {PERIODS.map((p) => (
             <button key={p.id} className={period === p.id ? 'on' : ''} aria-pressed={period === p.id} onClick={() => setPeriod(p.id)}>{p.label}</button>

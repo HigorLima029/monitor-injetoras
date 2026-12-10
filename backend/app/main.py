@@ -1469,6 +1469,22 @@ def auvo_export(format: str = "xlsx", start: str | None = None, end: str | None 
     return Response(body, media_type=_MEDIA[format], headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+# ---- comparar máquinas (cada um compara só as que enxerga) -----------------------------------
+@app.get("/api/compare")
+def compare_machines(period: str = "7d", client_id: int | None = None, user: User = Depends(auth.current_user)):
+    """Peças, refugo, OEE, paradas e ciclo de cada máquina no mesmo período.
+    Equipe: todas (ou as de um cliente). Cliente: só as dele."""
+    fleet = _fleet()
+    machines = [m for m in fleet.store.list() if _visible(user, m)]
+    if client_id is not None and user.role != "cliente":
+        machines = [m for m in machines if m.client_id == client_id]
+    try:
+        return compare_calc.compare(fleet, period, machines=machines,
+                                    client_of=lambda m: _client_name(fleet, m.client_id))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 # ---- moldes: um catálogo por cliente ------------------------------------------------
 class MoldIn(BaseModel):
     code: str = Field(max_length=60)
