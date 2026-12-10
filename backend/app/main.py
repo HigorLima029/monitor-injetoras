@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import admin_api, auth, authz
+from . import oee as oee_calc
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
@@ -345,6 +347,101 @@ def update_stop_reason(code: str, body: ReasonUpdate, request: Request, user: Us
     campos = ", ".join(k for k, v in body.model_dump().items() if v is not None) or "nada"
     _reason_audit(request, user, f"alterou o motivo de parada {r['label']} ({campos})")
     return r
+
+
+# ---- OEE por máquina; turnos e parada mínima: equipe e o cliente da máquina ajustam ------------
+def _oee_window(m: Machine, period: str, now: float) -> tuple[float, float, str]:
+    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if period == "atual":
+        shifts = oee_calc.parse_shifts(m.shifts) if m.shifts else []
+        cur = oee_calc.current_shift(shifts, now) if shifts else None
+        if cur:
+            return cur[0], cur[1], f"Turno {cur[2]}"
+        if shifts:  # tem turnos mas agora está fora deles: mostra o dia
+            return midnight, now, "Hoje (fora dos turnos)"
+        return midnight, now, "Hoje"
+    if period == "hoje":
+        return midnight, now, "Hoje"
+    hours = {"8h": 8, "24h": 24}.get(period)
+    if hours is None:
+        raise HTTPException(422, "Período inválido (use atual, hoje, 8h ou 24h).")
+    return now - hours * 3600, now, f"Últimas {hours} h"
+
+
+@app.get("/api/machines/{id}/oee")
+def oee(id: int, period: str = "atual", user: User = Depends(auth.current_user)):
+    """OEE da máquina: disponibilidade x desempenho x qualidade."""
+    m = _machine_or_404(user, id)
+    c = _c(user, id)
+    now = time.time()
+    start, end, label = _oee_window(m, period, now)
+    r = oee_calc.compute(c.storage, _fleet().store, m.id, start, end, now)
+    r["label"] = label
+    return r
+
+
+@app.get("/api/machines/{id}/oee/daily")
+def oee_daily(id: int, days: int = Query(7, ge=1, le=31), user: User = Depends(auth.current_user)):
+    """OEE por dia (ou por turno, se a máquina tem turnos), mais recente primeiro."""
+    m = _machine_or_404(user, id)
+    c = _c(user, id)
+    now = time.time()
+    shifts = oee_calc.parse_shifts(m.shifts) if m.shifts else []
+    today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = []
+    for d in range(days):
+        day = today - timedelta(days=d)
+        windows = ([(day + timedelta(minutes=a), day + timedelta(minutes=b if b > a else b + 1440),
+                     f"{a // 60:02d}:{a % 60:02d}–{b // 60:02d}:{b % 60:02d}") for a, b in shifts]
+                   or [(day, day + timedelta(days=1), "Dia inteiro")])
+        for ws, we, lab in windows:
+            if ws.timestamp() >= now:
+                continue
+            r = oee_calc.compute(c.storage, _fleet().store, m.id, ws.timestamp(), we.timestamp(), now)
+            if r["monitored_seconds"] < 60:
+                continue  # o Monitor não leu essa máquina no período
+            r["day"] = day.strftime("%d/%m")
+            r["label"] = lab
+            rows.append(r)
+    return {"rows": sorted(rows, key=lambda r: -r["start"]), "shifts": m.shifts}
+
+
+class OeeSettings(BaseModel):
+    stop_min_seconds: int | None = None
+    shifts: str | None = Field(None, max_length=200)
+
+
+def _oee_settings(m: Machine) -> dict:
+    return {"stop_min_seconds": m.stop_min_seconds, "shifts": m.shifts}
+
+
+@app.get("/api/machines/{id}/oee-settings")
+def get_oee_settings(id: int, user: User = Depends(auth.current_user)):
+    return _oee_settings(_machine_or_404(user, id))
+
+
+@app.put("/api/machines/{id}/oee-settings")
+def put_oee_settings(id: int, body: OeeSettings, request: Request, user: User = Depends(auth.current_user)):
+    """Turnos e tempo mínimo de parada da máquina: equipe e o cliente dela. Vale na hora
+    (o coletor lê o tempo mínimo do cadastro a cada leitura)."""
+    before = _machine_or_404(user, id)
+    changes = body.model_dump(exclude_none=True)
+    try:
+        m = _fleet().store.update(id, changes) if changes else before
+    except KeyError:
+        raise HTTPException(404, NAO_ENCONTRADA)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)[:1].upper() + str(exc)[1:] + ".")
+    parts = []
+    if m.shifts != before.shifts:
+        parts.append(f"turnos {m.shifts or 'dia inteiro'}")
+    if m.stop_min_seconds != before.stop_min_seconds:
+        s = m.stop_min_seconds
+        parts.append(f"parada mínima {s // 60} min" if s % 60 == 0 else f"parada mínima {s} s")
+    if parts:
+        _fleet().accounts.log("cadastro", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
+                              detail=f"ajustou o OEE da máquina {m.name}: {'; '.join(parts)}")
+    return _oee_settings(m)
 
 
 # ---- moldes: um catálogo por cliente ------------------------------------------------

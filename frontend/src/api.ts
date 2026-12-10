@@ -641,3 +641,8 @@ export interface AuvoTasks {
 
 export const syncAuvo = (days?: number) =>
   send<{ ok: boolean; tasks: number }>('POST', `/api/auvo/sync${days ? `?days=${days}` : ''}`)
+
+/** Turnos e tempo mínimo de parada da máquina (OEE): equipe e o cliente da máquina ajustam. */
+export interface OeeSettings { stop_min_seconds: number; shifts: string }
+export const saveOeeSettings = (machineId: number, s: Partial<OeeSettings>) =>
+  send<OeeSettings>('PUT', `/api/machines/${machineId}/oee-settings`, s)

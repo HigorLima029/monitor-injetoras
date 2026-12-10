@@ -2,6 +2,7 @@ import { AlertTriangle, Gauge, Package, SlidersHorizontal, Timer } from 'lucide-
 import { useMemo, useState } from 'react'
 import type { Alarms, History, Info, Live, Production, TagRow } from './api'
 import { num, usePoll } from './api'
+import { OeeCard, OeeTable } from './OeeCard'
 import { BucketBars, mergeSeries, TrendChart } from './components/charts'
 import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './components/widgets'
 import { dateTime, duration, fmt, fmtValue } from './format'
@@ -48,7 +49,8 @@ export function Overview({ info, live, tokens, api }: PageProps) {
 
   return (
     <div className="stack">
-      {/* Etapa B: ordem em andamento, OEE e periféricos voltam com as telas deles (por máquina) */}
+      {/* Etapa B: ordem em andamento e periféricos voltam com as telas deles (por máquina) */}
+      <OeeCard api={api} />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
           value={fmt(prod?.produced ?? null, 0)}
@@ -166,7 +168,7 @@ export function Temperatures({ info, live, tokens, api }: PageProps) {
 }
 
 /* ---- Produção ------------------------------------------------------------ */
-export function ProductionPage({ live, tokens, api }: PageProps) {
+export function ProductionPage({ info, live, tokens, api }: PageProps) {
   const [minutes, setMinutes] = useState(480)
   const prod = usePoll<Production>(api(`/production?hours=${minutes / 60}`), 30000).data
   const hist = useHistory(api, ['CycleMonitor', 'InjectMaxPress', 'InjectEndLastPos'], minutes)
@@ -230,7 +232,7 @@ export function ProductionPage({ live, tokens, api }: PageProps) {
             lines={[{ key: 'InjectEndLastPos', label: 'Colchão', color: tokens['series-1'] }]} />
         </section>
       </div>
-      {/* Etapa B: tabela de OEE por dia volta com o OEE por máquina */}
+      <OeeTable api={api} machineId={info.machine_id} />
     </div>
   )
 }
