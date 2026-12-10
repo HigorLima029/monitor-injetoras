@@ -1,4 +1,5 @@
 import base64
+import time
 
 from app.security import (
     hash_password, verify_password, password_problem, totp_code, verify_totp,
@@ -42,3 +43,13 @@ def test_segredo_e_tokens():
     assert len(base64.b32decode(new_totp_secret())) == 20
     t = new_token()
     assert t != new_token() and len(token_hash(t)) == 64 and token_hash(t) == token_hash(t)
+
+
+def test_codigo_com_espaco_aceito():
+    """Os apps mostram '259 841': quem digita com o espaço não pode ser recusado."""
+    secret = new_totp_secret()
+    now = time.time()
+    code = totp_code(secret, now)
+    assert verify_totp(secret, f"{code[:3]} {code[3:]}", now)
+    assert verify_totp(secret, f" {code[:3]}  {code[3:]} ", now)
+    assert not verify_totp(secret, f"{code[:3]}-{code[3:]}x", now)

@@ -61,7 +61,8 @@ def totp_code(secret: str, at: float, digits: int = 6, step: int = 30) -> str:
 
 
 def verify_totp(secret: str, code: str, at: float | None = None, window: int = 1) -> bool:
-    code = (code or "").strip()
+    # os apps mostram "259 841": espaços no meio não contam
+    code = "".join((code or "").split())
     if len(code) != 6 or not (code.isascii() and code.isdigit()):
         return False
     now = time.time() if at is None else at
