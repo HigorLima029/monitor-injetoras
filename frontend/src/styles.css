@@ -847,3 +847,5 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
 .chen-fontes .chip-btn { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 @media (max-width: 900px) { .lib-player { grid-template-columns: minmax(0, 1fr); } .lib-segs { max-height: 40vh; } }
 .oee-settings { border: 1px solid var(--rule); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+a.fp-card { color: inherit; text-decoration: none; }
+a.fp-card:hover { outline: 2px solid var(--rule); }

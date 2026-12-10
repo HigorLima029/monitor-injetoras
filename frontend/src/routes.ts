@@ -4,6 +4,7 @@
  * #/ordens              ordens de produção (cliente: só das máquinas dele)
  * #/auvo                tarefas dos técnicos no Auvo (só equipe)
  * #/comparar            comparar máquinas (cliente: só as dele)
+ * #/fabrica             painel da fábrica para TV (cliente: só as dele)
  * #/m/<id>/<pagina>     uma máquina (cada aba pode estar numa máquina diferente)
  * #/clientes, #/usuarios, #/registros   só conta mãe
  * #/conta              minha conta (trocar a própria senha)
@@ -11,7 +12,7 @@
 export const MACHINE_PAGE_IDS = ['geral', 'chen', 'biblioteca', 'painel', 'tela', 'temperaturas', 'producao', 'paradas', 'parametros', 'relatorios', 'alarmes', 'variaveis'] as const
 export type MachinePageId = typeof MACHINE_PAGE_IDS[number]
 export type AdminPageId = 'clientes' | 'usuarios' | 'registros'
-export type Route = { kind: 'maquinas' } | { kind: 'moldes' } | { kind: 'ordens' } | { kind: 'auvo' } | { kind: 'comparar' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
+export type Route = { kind: 'maquinas' } | { kind: 'moldes' } | { kind: 'ordens' } | { kind: 'auvo' } | { kind: 'comparar' } | { kind: 'fabrica' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
 
 export function parseRoute(hash: string): Route {
   // o que vem depois de '?' é da página (ex.: biblioteca?f=chy&i=...&t=72)
@@ -26,6 +27,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'ordens') return { kind: 'ordens' }
   if (parts[0] === 'auvo') return { kind: 'auvo' }
   if (parts[0] === 'comparar') return { kind: 'comparar' }
+  if (parts[0] === 'fabrica') return { kind: 'fabrica' }
   return { kind: 'maquinas' }
 }
 

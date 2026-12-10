@@ -1485,6 +1485,68 @@ def compare_machines(period: str = "7d", client_id: int | None = None, user: Use
         raise HTTPException(422, str(exc))
 
 
+# ---- painel da fábrica (TV): todas as máquinas que a pessoa vê ---------------------------------
+def _weighted(rows: list[dict], key: str, weight) -> float | None:
+    pairs = [(r[key], weight(r)) for r in rows if r.get(key) is not None and weight(r) > 0]
+    total = sum(w for _, w in pairs)
+    return sum(v * w for v, w in pairs) / total if total else None
+
+
+@app.get("/api/factory")
+def factory(user: User = Depends(auth.current_user)):
+    """Hoje em cada máquina (peças, refugo, OEE, ordem, estado agora), os totais da fábrica e os
+    alarmes das últimas 24 h. Cliente: só as máquinas dele."""
+    fleet = _fleet()
+    machines = [m for m in fleet.store.list() if _visible(user, m)]
+    data = compare_calc.compare(fleet, "hoje", machines=machines, client_of=lambda m: _client_name(fleet, m.client_id))
+    by_id = {m.id: m for m in machines}
+    orders = {}
+    for o in fleet.store.list_orders():
+        if o.machine_id in by_id and o.status in ("andamento", "pausada") and (
+                o.machine_id not in orders or o.status == "andamento"):
+            orders[o.machine_id] = o
+    rows = []
+    for r in data["machines"]:
+        st = fleet.status_of(r["id"])
+        o = orders.get(r["id"])
+        m = by_id[r["id"]]
+        rows.append({**r, "state": st["state"], "online": st["online"], "image_v": _image_version(m.id),
+                     "order": None if o is None else {"code": o.code, "product": o.product, "planned": o.planned,
+                                                      "produced": int(o.produced), "status": o.status,
+                                                      "progress": o.public()["progress"]}})
+    seen = {r["id"] for r in rows}
+    for m in machines:  # sem histórico ainda: aparece com o estado, sem números
+        if m.id not in seen:
+            st = fleet.status_of(m.id)
+            rows.append({"id": m.id, "name": m.name, "client": _client_name(fleet, m.client_id), "pieces": 0,
+                         "bad": 0, "oee": None, "coverage": 0, "state": st["state"], "online": st["online"],
+                         "image_v": _image_version(m.id), "order": None, "mold": None, "avg_cycle": None})
+    since = time.time() - 24 * 3600
+    alarms = []
+    for m in machines:
+        storage = fleet.storage_of(m.id)
+        if storage is None:
+            continue
+        for e in storage.alarm_events(since, limit=50):
+            alarms.append({"machine_id": m.id, "machine_name": m.name, "label": alarm_label(e["tag"]),
+                           "started": e["started"], "ended": e["ended"]})
+    alarms.sort(key=lambda a: (a["ended"] is not None, -a["started"]))
+    pieces = sum(r["pieces"] for r in rows)
+    bad = sum(r["bad"] for r in rows)
+    with_data = [r for r in data["machines"] if r["coverage"] > 0]
+    availability = _weighted(with_data, "availability", lambda r: r["run_seconds"] + r["unplanned_stop_seconds"])
+    performance = _weighted(with_data, "performance", lambda r: r["run_seconds"])
+    quality = (pieces - bad) / pieces if pieces else None
+    oee_total = (availability * performance * quality
+                 if None not in (availability, performance, quality) else None)
+    totals = {"pieces": pieces, "bad": bad, "cycles": sum(r.get("cycles", 0) for r in with_data),
+              "run_seconds": sum(r["run_seconds"] for r in with_data),
+              "unplanned_stop_seconds": sum(r["unplanned_stop_seconds"] for r in with_data),
+              "availability": availability, "performance": performance, "quality": quality, "oee": oee_total}
+    return {"label": data["label"], "machines": sorted(rows, key=lambda r: r["name"]), "totals": totals,
+            "alarms": alarms[:12]}
+
+
 # ---- moldes: um catálogo por cliente ------------------------------------------------
 class MoldIn(BaseModel):
     code: str = Field(max_length=60)

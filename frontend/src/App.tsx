@@ -1,6 +1,6 @@
 import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
-  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown, Sparkles, BookOpen, Wrench, BarChart3 } from 'lucide-react'
+  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown, Sparkles, BookOpen, Wrench, BarChart3, Tv } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
@@ -24,6 +24,7 @@ import { SenhoraChenPage } from './SenhoraChenPage'
 import { BibliotecaPage } from './BibliotecaPage'
 import { AuvoPage } from './AuvoPage'
 import { ComparePage } from './ComparePage'
+import { FactoryPanel } from './FactoryPanel'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
@@ -94,7 +95,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
   // página de administração só para a conta mãe: os outros voltam para Máquinas
   useEffect(() => {
-    const todos = ['m', 'maquinas', 'conta', 'moldes', 'ordens', 'comparar']
+    const todos = ['m', 'maquinas', 'conta', 'moldes', 'ordens', 'comparar', 'fabrica']
     const permitido = todos.includes(route.kind) || me.role === 'mae' || (route.kind === 'auvo' && staff)
     if (!permitido) window.location.hash = '#/maquinas'
   }, [route, me.role, staff])
@@ -139,6 +140,9 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </a>
           <a href="#/ordens" aria-current={route.kind === 'ordens' ? 'page' : undefined}>
             <ClipboardCheck size={18} />Ordens
+          </a>
+          <a href="#/fabrica" aria-current={route.kind === 'fabrica' ? 'page' : undefined}>
+            <Tv size={18} />Painel da fábrica
           </a>
           <a href="#/comparar" aria-current={route.kind === 'comparar' ? 'page' : undefined}>
             <BarChart3 size={18} />Comparar
@@ -189,6 +193,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         {route.kind === 'ordens' && <OrdersPage />}
         {route.kind === 'auvo' && staff && <AuvoPage />}
         {route.kind === 'comparar' && <ComparePage tokens={tokens} staff={staff} />}
+        {route.kind === 'fabrica' && <FactoryPanel />}
 
         {route.kind === 'conta' && <MyAccountPage me={me} />}
         {me.role === 'mae' && route.kind === 'clientes' && <ClientsPage />}

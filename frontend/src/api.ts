@@ -159,8 +159,6 @@ export type MachineInput = Partial<Omit<Machine, 'id' | 'status' | 'has_view_pas
 
 export interface MachineList {
   machines: Machine[]
-  /** Etapa B: só para as telas antigas (Ordens, Painel da fábrica) compilarem; o servidor não manda mais. */
-  active_id?: number | null
 }
 
 export interface Support {
