@@ -5,6 +5,8 @@ import asyncio
 import contextvars
 import logging
 import re
+import shutil
+import tempfile
 import time
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
@@ -34,6 +36,8 @@ from .orders import RUNNING, Order
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
+
+log = logging.getLogger(__name__)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -1098,6 +1102,274 @@ async def assistant_transcribe(request: Request, user: User = Depends(auth.curre
     return {"text": text}
 
 
+# ---- manuais e vídeos de cada painel ----------------------------------------------------------
+# Ver e assistir: todos os logados. Enviar, renomear, legenda, transcrever e apagar: só a equipe.
+_LIB_JOBS: dict[tuple[str, str], asyncio.Task] = {}
+
+
+def _lib_audit(request: Request, user: User, detail: str) -> None:
+    _fleet().accounts.log("cadastro", user, ip=auth._ip(request), detail=detail)
+
+
+def _lib_item_or_404(familia: str, id: str) -> dict:
+    if familia not in FAMILIAS:
+        raise HTTPException(404, "Painel desconhecido.")
+    item = _lib().get(familia, id)
+    if item is None:
+        raise HTTPException(404, "Arquivo não encontrado na biblioteca.")
+    return item
+
+
+async def _run(*cmd: str) -> tuple[int, bytes, bytes]:
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate()
+    return proc.returncode or 0, out, err
+
+
+def _ffmpeg() -> str | None:
+    """ffmpeg do sistema ou o que vem com o pacote imageio-ffmpeg (sem precisar do apt)."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # pacote ausente ou sem binário para esta plataforma
+        return None
+
+
+_DURATION = re.compile(rb"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+async def _extract_audio(video: Path) -> tuple[bytes, float | None]:
+    """Áudio mono 16 kHz / 32 kbps em mp3: ~240 KB por minuto, cabe no limite de 25 MB do Groq."""
+    exe = _ffmpeg()
+    if not exe:
+        raise AssistantError("O servidor não tem o ffmpeg (precisa dele para tirar o áudio do vídeo). "
+                             "Rode de novo o ./run.sh para instalar as dependências.")
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = Path(tmp) / "audio.mp3"
+        code, _, err = await _run(exe, "-hide_banner", "-y", "-i", str(video), "-vn", "-ac", "1",
+                                  "-ar", "16000", "-b:a", "32k", str(dst))
+        m = _DURATION.search(err)
+        duration = round(int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), 1) if m else None
+        if code != 0 or not dst.is_file():
+            log.warning("ffmpeg falhou: %s", err.decode(errors="replace")[-400:])
+            raise AssistantError("Não consegui tirar o áudio do vídeo (arquivo sem áudio ou corrompido).")
+        return dst.read_bytes(), duration
+
+
+async def _process_item(familia: str, id: str) -> None:
+    """Vídeo: transcreve com os tempos e traduz para o português. Documento: extrai o texto."""
+    library = _lib()
+    item = library.get(familia, id)
+    if item is None:
+        return
+    if item["tipo"] == "documento":
+        await asyncio.to_thread(library.extract_text, item)
+        item["status"] = "pronto"
+        library.save(item)
+        return
+    item.update(status="transcrevendo", erro="")
+    library.save(item)
+    duration = None
+    try:
+        if not _assistant().video_stt_ready:
+            raise AssistantError("Para transcrever vídeos falta a chave do Groq ou da OpenAI no .env.")
+        audio, duration = await _extract_audio(library.file_of(item))
+        item["duracao"] = duration
+        lang, segs = await _assistant().transcribe_segments(audio)
+        if lang and lang != "pt" and segs:
+            try:
+                pt = await _assistant().translate_lines([s["texto"] for s in segs], lang)
+                for s, t in zip(segs, pt):
+                    s["pt"] = t
+            except AssistantError as exc:  # sem tradução a transcrição original ainda serve
+                log.warning("tradução da transcrição falhou: %s", exc)
+        current = library.get(familia, id)
+        if current is None:  # apagado enquanto transcrevia
+            return
+        current.update(transcricao=segs, idioma=lang, duracao=duration, status="pronto", erro="")
+        library.save(current)
+    except AssistantError as exc:
+        current = library.get(familia, id)
+        if current is not None:
+            current.update(status="sem_transcricao", erro=str(exc), duracao=duration)
+            library.save(current)
+    except Exception:
+        log.exception("falha ao processar %s/%s", familia, id)
+        current = library.get(familia, id)
+        if current is not None:
+            current.update(status="sem_transcricao", erro="Erro inesperado ao transcrever. Veja o log do Monitor.")
+            library.save(current)
+
+
+def _start_processing(familia: str, id: str) -> None:
+    key = (familia, id)
+    job = _LIB_JOBS.get(key)
+    if job and not job.done():
+        return
+    _LIB_JOBS[key] = asyncio.get_running_loop().create_task(_process_item(familia, id))
+
+
+@app.get("/api/biblioteca")
+async def biblioteca_list(familia: str = Query("", max_length=20), machine_id: int | None = None,
+                          user: User = Depends(auth.current_user)):
+    """Sem familia: tudo. Com familia: aquele painel + os gerais. machine_id: marca o painel dessa máquina."""
+    fams = None
+    if familia:
+        if familia not in FAMILIAS:
+            raise HTTPException(404, "Painel desconhecido.")
+        fams = [familia] if familia == "geral" else [familia, "geral"]
+    machine = _machine_or_404(user, machine_id) if machine_id is not None else None
+    return {"familias": FAMILIAS, "painel_aberto": familia_da_maquina(machine) if machine else None,
+            "transcreve": bool(_assistant().video_stt_ready),
+            "max_mb": getattr(_fleet().settings, "biblioteca_max_mb", 1024),
+            "pode_editar": user.role in ("mae", "tecnico"),
+            "itens": [Library.public(i) for i in _resume_pending(_lib().items(fams))]}
+
+
+def _resume_pending(items: list[dict]) -> list[dict]:
+    """Vídeo que ficou na fila (ex.: o Monitor reiniciou no meio da transcrição) volta a ser processado."""
+    for i in items:
+        job = _LIB_JOBS.get((i["familia"], i["id"]))
+        if i.get("status") in ("aguardando", "transcrevendo") and not (job and not job.done()):
+            _start_processing(i["familia"], i["id"])
+    return items
+
+
+@app.get("/api/biblioteca/{familia}/{id}")
+def biblioteca_item(familia: str, id: str, user: User = Depends(auth.current_user)):
+    return Library.public(_lib_item_or_404(familia, id), with_transcript=True)
+
+
+@app.get("/api/biblioteca/{familia}/{id}/arquivo")
+def biblioteca_file(familia: str, id: str, download: bool = False, user: User = Depends(auth.current_user)):
+    """Serve o arquivo (com Range: o vídeo pula direto para o minuto). download=1 baixa com o nome original."""
+    item = _lib_item_or_404(familia, id)
+    path = _lib().file_of(item)
+    if not path.is_file():
+        raise HTTPException(404, "O arquivo sumiu da pasta da biblioteca.")
+    name = item.get("nome_original") or item["arquivo"]
+    return FileResponse(path, media_type=lib.media_type(item["arquivo"]),
+                        filename=name if download else None,
+                        content_disposition_type="attachment" if download else "inline",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/biblioteca/{familia}", status_code=201)
+async def biblioteca_upload(familia: str, request: Request, nome: str = Query(..., max_length=200),
+                            titulo: str = Query("", max_length=120), user: User = Depends(auth.current_user)):
+    """Corpo = o arquivo, sem multipart (vídeos grandes vão direto para o disco, em pedaços). Só a equipe."""
+    _require(user, "mae", "tecnico")
+    if familia not in FAMILIAS:
+        raise HTTPException(404, "Painel desconhecido.")
+    library = _lib()
+    try:
+        item = library.new_item(familia, nome, titulo.strip())
+    except ValueError:
+        raise HTTPException(422, "Tipo de arquivo não aceito. Vídeo: MP4, WebM ou MOV. Documento: PDF, TXT, MD, "
+                                 "Word, Excel, PowerPoint, PNG ou JPG.")
+    limit = getattr(_fleet().settings, "biblioteca_max_mb", 1024) * 1024 * 1024
+    dst = library.file_of(item)
+    tmp = dst.with_suffix(dst.suffix + ".parte")
+    size, head = 0, b""
+    try:
+        with tmp.open("wb") as f:
+            async for chunk in request.stream():
+                if len(head) < 16:
+                    head += chunk[:16]
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"Arquivo grande demais (máximo {limit // (1024 * 1024)} MB).")
+                f.write(chunk)
+        if size == 0:
+            raise HTTPException(422, "O arquivo chegou vazio.")
+        if not lib.looks_valid(dst.suffix, head):
+            raise HTTPException(422, "O conteúdo do arquivo não confere com a extensão. Envie o arquivo original.")
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    item["tamanho"] = size
+    library.save(item)
+    _start_processing(familia, item["id"])
+    _lib_audit(request, user, f"enviou {'o vídeo' if item['tipo'] == 'video' else 'o documento'} "
+                              f"\"{item['titulo']}\" para a biblioteca ({FAMILIAS[familia]})")
+    return Library.public(item)
+
+
+class LibItemUpdate(BaseModel):
+    titulo: str | None = None
+    familia: str | None = None
+
+
+@app.patch("/api/biblioteca/{familia}/{id}")
+def biblioteca_update(familia: str, id: str, body: LibItemUpdate, request: Request,
+                      user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    antes = _lib_item_or_404(familia, id).get("titulo")
+    """Renomeia ou muda de painel (ex.: vídeo enviado para a CHY que era da B&R)."""
+    library = _lib()
+    item = _lib_item_or_404(familia, id)
+    if body.titulo is not None:
+        if not body.titulo.strip():
+            raise HTTPException(422, "O título não pode ficar vazio.")
+        item["titulo"] = body.titulo.strip()[:120]
+    if body.familia and body.familia != familia:
+        if body.familia not in FAMILIAS:
+            raise HTTPException(422, "Painel desconhecido.")
+        if item.get("status") == "transcrevendo":
+            raise HTTPException(409, "Espere terminar a transcrição para mudar de painel.")
+        new_dir = library.dir(body.familia)
+        new_dir.mkdir(parents=True, exist_ok=True)
+        library.file_of(item).replace(new_dir / item["arquivo"])
+        library.dir(familia).joinpath(f"{id}.json").unlink(missing_ok=True)
+        item["familia"] = body.familia
+    library.save(item)
+    _lib_audit(request, user, f"alterou \"{antes}\" na biblioteca (agora \"{item['titulo']}\", "
+                              f"{FAMILIAS[item['familia']]})")
+    return Library.public(item)
+
+
+@app.put("/api/biblioteca/{familia}/{id}/transcricao")
+async def biblioteca_set_transcript(familia: str, id: str, request: Request,
+                                    user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    """Legenda pronta (.srt, .vtt ou linhas "1:12 texto"), para quando não houver chave de IA."""
+    library = _lib()
+    item = _lib_item_or_404(familia, id)
+    if item["tipo"] != "video":
+        raise HTTPException(422, "Só vídeos têm transcrição.")
+    raw = await request.body()
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(413, "Legenda grande demais.")
+    segs = lib.parse_subtitles(raw.decode("utf-8", errors="replace"))
+    if not segs:
+        raise HTTPException(422, "Não achei os tempos na legenda. Use .srt, .vtt ou linhas como \"1:12 texto\".")
+    item.update(transcricao=segs, idioma="pt", status="pronto", erro="")
+    library.save(item)
+    return Library.public(item, with_transcript=True)
+
+
+@app.post("/api/biblioteca/{familia}/{id}/transcrever", status_code=202)
+async def biblioteca_retranscribe(familia: str, id: str, user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    item = _lib_item_or_404(familia, id)
+    if item["tipo"] != "video":
+        raise HTTPException(422, "Só vídeos são transcritos.")
+    _start_processing(familia, id)
+    return {"status": "transcrevendo"}
+
+
+@app.delete("/api/biblioteca/{familia}/{id}", status_code=204)
+def biblioteca_delete(familia: str, id: str, request: Request, user: User = Depends(auth.current_user)):
+    _require(user, "mae", "tecnico")
+    item = _lib_item_or_404(familia, id)
+    _lib().delete(familia, id)
+    _lib_audit(request, user, f"apagou \"{item['titulo']}\" da biblioteca ({FAMILIAS[familia]})")
+    return Response(status_code=204)
+
+
 # ---- moldes: um catálogo por cliente ------------------------------------------------
 class MoldIn(BaseModel):
     code: str = Field(max_length=60)
@@ -1390,6 +1662,7 @@ def info(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.cu
         "poll_seconds": _fleet().settings.poll_seconds,
         "kpi_meta": KPI_META,
         "profile": m.profile,
+        "painel": familia_da_maquina(m),  # manuais e vídeos deste painel
         "vnc": vnc,
         "vnc_control": (not as_client) and bool(m.vnc_control_password) and vnc,
         "zones": [{"label": z[0], "actual": z[1], "setpoint": z[2], "min": z[3], "max": z[4]}

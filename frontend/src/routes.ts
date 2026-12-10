@@ -6,13 +6,14 @@
  * #/clientes, #/usuarios, #/registros   só conta mãe
  * #/conta              minha conta (trocar a própria senha)
  */
-export const MACHINE_PAGE_IDS = ['geral', 'chen', 'painel', 'tela', 'temperaturas', 'producao', 'paradas', 'parametros', 'relatorios', 'alarmes', 'variaveis'] as const
+export const MACHINE_PAGE_IDS = ['geral', 'chen', 'biblioteca', 'painel', 'tela', 'temperaturas', 'producao', 'paradas', 'parametros', 'relatorios', 'alarmes', 'variaveis'] as const
 export type MachinePageId = typeof MACHINE_PAGE_IDS[number]
 export type AdminPageId = 'clientes' | 'usuarios' | 'registros'
 export type Route = { kind: 'maquinas' } | { kind: 'moldes' } | { kind: 'ordens' } | { kind: 'conta' } | { kind: 'm'; id: number; page: MachinePageId } | { kind: AdminPageId }
 
 export function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean)
+  // o que vem depois de '?' é da página (ex.: biblioteca?f=chy&i=...&t=72)
+  const parts = hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean)
   if (parts[0] === 'm' && /^\d+$/.test(parts[1] ?? '')) {
     const page = (MACHINE_PAGE_IDS as readonly string[]).includes(parts[2] ?? '') ? (parts[2] as MachinePageId) : 'geral'
     return { kind: 'm', id: Number(parts[1]), page }

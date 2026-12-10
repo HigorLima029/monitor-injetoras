@@ -343,13 +343,13 @@ export interface LibItem {
   tem_texto: boolean
   transcricao?: LibSegment[]
 }
-export interface LibList { familias: Record<string, string>; painel_aberto: string | null; transcreve: boolean; max_mb: number; itens: LibItem[] }
+export interface LibList { familias: Record<string, string>; painel_aberto: string | null; transcreve: boolean; max_mb: number; pode_editar?: boolean; itens: LibItem[] }
 /** Vídeo/manual que a Senhora Chen citou: vira botão que abre no minuto (ou na página). */
 export interface LibSource { familia: string; id: string; titulo: string; tipo: 'video' | 'documento'; minuto?: string | null; segundos?: number | null; pagina?: number | null }
 export const libFileUrl = (it: { familia: string; id: string }, download = false) =>
   `/api/biblioteca/${it.familia}/${it.id}/arquivo${download ? '?download=1' : ''}`
-export const libLink = (s: { familia: string; id: string; segundos?: number | null }) =>
-  `#biblioteca?f=${s.familia}&i=${encodeURIComponent(s.id)}${s.segundos ? `&t=${s.segundos}` : ''}`
+export const libLink = (machineId: number, s: { familia: string; id: string; segundos?: number | null }) =>
+  `#/m/${machineId}/biblioteca?f=${s.familia}&i=${encodeURIComponent(s.id)}${s.segundos ? `&t=${s.segundos}` : ''}`
 export const getLibItem = (familia: string, id: string) => getJson<LibItem>(`/api/biblioteca/${familia}/${id}`)
 export const updateLibItem = (familia: string, id: string, changes: { titulo?: string; familia?: string }) =>
   send<LibItem>('PATCH', `/api/biblioteca/${familia}/${id}`, changes)

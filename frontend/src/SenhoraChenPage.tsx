@@ -194,7 +194,7 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
             {m.fontes && m.fontes.length > 0 && (
               <div className="chen-fontes">
                 {m.fontes.map((f) => (
-                  <a key={`${f.id}-${f.segundos ?? f.pagina ?? ''}`} className="chip-btn" href={libLink(f)}>
+                  <a key={`${f.id}-${f.segundos ?? f.pagina ?? ''}`} className="chip-btn" href={libLink(machineId, f)}>
                     {f.tipo === 'video' ? <PlayCircle size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
                     {f.tipo === 'video' ? 'Assistir' : 'Abrir'}: {f.titulo}{f.minuto ? ` · ${f.minuto}` : f.pagina ? ` · p. ${f.pagina}` : ''}
                   </a>
