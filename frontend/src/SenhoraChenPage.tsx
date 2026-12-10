@@ -9,7 +9,8 @@ interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; f
 // Histórico da conversa, por máquina, guardado no navegador (sobrevive a trocar de tela e recarregar).
 // Quando houver login, passa para o servidor, por usuário.
 const HIST_MAX = 80
-const histKey = (machineId: number | null | undefined) => `chen.historico.${machineId ?? 'sem-maquina'}`
+// conversa guardada por usuário e por máquina: num computador dividido, um não vê a conversa do outro
+const histKey = (userId: number, machineId: number | null | undefined) => `chen.historico.${userId}.${machineId ?? 'sem-maquina'}`
 function lerHistorico(key: string): Msg[] {
   try {
     const v = JSON.parse(localStorage.getItem(key) || '[]')
@@ -31,7 +32,7 @@ function rotuloDia(ts: number) {
   return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' })
 }
 const hora = (ts?: number) => (ts ? new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '')
-interface Status { configured: boolean; provider: string; model: string; providers?: string[]; voice?: boolean; tools: string[]; knowledge?: string[] }
+interface Status { configured: boolean; provider: string; model: string; providers?: string[]; voice?: boolean; tools: string[]; knowledge?: string[]; limit_per_day?: number; used_today?: number | null }
 
 const VOZ_KEY = 'chen.voz'
 const lerVozSalva = () => { try { return localStorage.getItem(VOZ_KEY) !== 'off' } catch { return true } }
@@ -57,10 +58,10 @@ const SUGESTOES = [
   'Como ajusto a baixa pressão e a segurança do molde?',
 ]
 
-/** Senhora Chen (teste): perguntas sobre a máquina aberta. Só leitura. */
-export function SenhoraChenPage({ machineName, machineId }: { machineName: string; machineId?: number | null }) {
-  const status = usePoll<Status>('/api/assistant/status', 60000).data
-  const key = histKey(machineId)
+/** Senhora Chen: perguntas sobre esta máquina (e comparação com as outras que a pessoa vê). Só leitura. */
+export function SenhoraChenPage({ machineName, machineId, userId }: { machineName: string; machineId: number; userId: number }) {
+  const { data: status, reload: reloadStatus } = usePoll<Status>('/api/assistant/status', 60000)
+  const key = histKey(userId, machineId)
   const [msgs, setMsgsState] = useState<Msg[]>(() => lerHistorico(key))
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -95,9 +96,10 @@ export function SenhoraChenPage({ machineName, machineId }: { machineName: strin
     setText('')
     setBusy(true)
     try {
-      const r = await askAssistant(history.map(({ role, content }) => ({ role, content })))
+      const r = await askAssistant(history.map(({ role, content }) => ({ role, content })), machineId)
       setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, fontes: r.fontes, provider: r.provider, at: Date.now() }])
       if (voice && vozLigada && mounted.current) speaker.speak(r.reply)
+      if (status?.limit_per_day) reloadStatus()
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'Não consegui falar com a Senhora Chen agora.'
       setMsgs((cur) => [...cur, { role: 'assistant', content: msg, error: true, at: Date.now() }])
@@ -147,7 +149,8 @@ export function SenhoraChenPage({ machineName, machineId }: { machineName: strin
         <span className="chen-avatar" aria-hidden="true"><Sparkles size={22} /></span>
         <div>
           <h2 className="chen-title">Senhora Chen <span className="chen-beta">teste</span></h2>
-          <p className="muted small">Pergunte sobre a produtividade de <b>{machineName}</b>. Ela só lê os dados do Monitor, nunca mexe na máquina.</p>
+          <p className="muted small">Pergunte sobre a produtividade de <b>{machineName}</b>. Ela só lê os dados do Monitor, nunca mexe na máquina.
+            {status?.limit_per_day ? ` Hoje: ${status.used_today ?? 0} de ${status.limit_per_day} perguntas.` : ''}</p>
         </div>
         <span className="spacer" />
         {speaker.supported && (
@@ -172,7 +175,7 @@ export function SenhoraChenPage({ machineName, machineId }: { machineName: strin
       <div className="chen-log" role="log" aria-live="polite">
         {msgs.length === 0 && (
           <div className="chen-empty">
-            <p>Olá! Sou a Senhora Chen. Posso responder sobre produção, paradas, OEE, ordens, alarmes, parâmetros e periféricos da máquina aberta, e tirar dúvidas técnicas pelos manuais Chen Hsong e pelos manuais e vídeos de treinamento do painel.</p>
+            <p>Olá! Sou a Senhora Chen. Posso responder sobre produção, paradas, OEE, ordens, alarmes e parâmetros desta máquina, comparar com as suas outras máquinas, e tirar dúvidas técnicas pelos manuais Chen Hsong e pelos manuais e vídeos de treinamento do painel.</p>
             <div className="chen-sugs">
               {SUGESTOES.map((s) => (
                 <button key={s} className="chip-btn" onClick={() => void ask(s)} disabled={busy || status?.configured === false}>{s}</button>

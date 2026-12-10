@@ -292,7 +292,7 @@ const ACTION_LABEL: Record<string, string> = {
   controle_assumido: 'Assumiu o controle', controle_liberado: 'Devolveu o controle', controle_recusado: 'Controle recusado',
   suporte_autorizado: 'Autorizou o suporte', suporte_autorizado_em_nome: 'Suporte autorizado em nome do cliente',
   suporte_encerrado: 'Encerrou o suporte',
-  molde_trocado: 'Trocou o molde', parada_classificada: 'Informou motivo de parada', ordem: 'Ordem de produção', relatorio: 'Baixou relatório',
+  molde_trocado: 'Trocou o molde', parada_classificada: 'Informou motivo de parada', ordem: 'Ordem de produção', relatorio: 'Baixou relatório', assistente: 'Perguntou à Senhora Chen',
 }
 
 /** "2026-12-09" do campo de data -> segundos (início ou fim do dia, no horário local). */

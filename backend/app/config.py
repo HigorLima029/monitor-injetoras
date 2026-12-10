@@ -108,6 +108,9 @@ class Settings:
     # Vazio = só a voz do navegador.
     ia_tts: str = os.getenv("IA_TTS", "edge,openai").strip().lower()
     ia_tts_voice: str = os.getenv("IA_TTS_VOICE", "pt-BR-FranciscaNeural").strip()
+    # Perguntas por dia que cada usuário CLIENTE pode fazer à Senhora Chen (0 = sem limite).
+    # A equipe (conta mãe e técnico) não tem limite.
+    ia_limite_dia_cliente: int = int(os.getenv("IA_LIMITE_DIA_CLIENTE", "0") or 0)
     # Manuais e catálogos Chen Hsong em .txt/.md para a Senhora Chen (fora do git: repositório público).
     conhecimento_dir: str = _path(os.getenv("CONHECIMENTO_DIR", "data/conhecimento"))
     # Manuais e vídeos de cada painel (CHY, B&R...). Na hospedagem: um disco que não some no deploy.

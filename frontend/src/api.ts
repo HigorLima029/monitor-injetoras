@@ -319,8 +319,8 @@ export const savePeripheral = (machineId: number, p: PeripheralInput, id?: numbe
   id === undefined
     ? send<Peripheral>('POST', `/api/machines/${machineId}/peripherals`, p)
     : send<Peripheral>('PUT', `/api/peripherals/${id}`, p)
-export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[]) =>
-  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[] }>('POST', '/api/assistant/chat', { messages })
+export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[], machineId: number | null) =>
+  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[] }>('POST', '/api/assistant/chat', { messages, machine_id: machineId })
 
 // ---- manuais e vídeos de cada painel ------------------------------------
 export type LibStatus = 'aguardando' | 'transcrevendo' | 'pronto' | 'sem_transcricao'

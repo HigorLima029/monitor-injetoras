@@ -1,6 +1,6 @@
 import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
-  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown } from 'lucide-react'
+  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
@@ -20,10 +20,12 @@ import { StopsPage } from './StopsPage'
 import { OrdersPage } from './OrdersPage'
 import { ParamsPage } from './ParamsPage'
 import { ReportsPage } from './ReportsPage'
+import { SenhoraChenPage } from './SenhoraChenPage'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
+  { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={`${p.info.machine_id}-${p.me.id}`} machineId={p.info.machine_id} machineName={p.info.machine_name} userId={p.me.id} /> },
   { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => p.info.profile === 'inovance'
     ? <EstoPanel status={p.live?.status ?? null} api={p.api} />
     : <HmiPanel status={p.live?.status ?? null} api={p.api} /> },

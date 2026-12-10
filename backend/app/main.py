@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
+import re
 import time
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
@@ -10,13 +12,19 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import admin_api, auth, authz
 from . import oee as oee_calc
 from . import reports
+from . import compare as compare_calc
+from . import library as lib
+from .assistant import Assistant, AssistantError, Tool, build_configs
+from .knowledge import KnowledgeBase
+from .library import FAMILIAS, Library, familia_da_maquina
+from .tts import TTSError, stream as tts_stream, synthesize
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
 from .config import settings
@@ -688,6 +696,406 @@ def param_ignore(id: int, body: ParamIgnore, request: Request, user: User = Depe
         _fleet().accounts.log("cadastro", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
                               detail=f"{verb} {_param_label(tag)} na máquina {m.name}")
     return {"tag": tag, "ignored": body.ignored}
+
+
+# ---- Senhora Chen (assistente) ---------------------------------------------------------------
+# Todos usam. Cada pergunta é de UM usuário sobre UMA máquina (ou nenhuma): as ferramentas chamam as
+# mesmas rotas da tela com esse usuário, então o cliente só enxerga o que já enxerga na tela.
+# As ferramentas só LEEM dados; nada vai para a máquina.
+_ASK: contextvars.ContextVar[tuple[User, Machine | None] | None] = contextvars.ContextVar("ask", default=None)
+SEM_MAQUINA_ESCOLHIDA = ("nenhuma máquina escolhida: peça para a pessoa escolher a máquina na tela da "
+                         "Senhora Chen e perguntar de novo")
+
+
+class _NoMachine(Exception):
+    pass
+
+
+def _ask_ctx() -> tuple[User, Machine]:
+    ctx = _ASK.get()
+    if ctx is None or ctx[1] is None:
+        raise _NoMachine
+    return ctx[0], ctx[1]
+
+
+def _machine_tool(fn):
+    """Ferramenta que precisa de máquina: sem máquina escolhida, devolve o aviso em vez de falhar."""
+    def wrapper(**kw):
+        try:
+            return fn(**kw)
+        except _NoMachine:
+            return {"erro": SEM_MAQUINA_ESCOLHIDA}
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
+
+def _hm(ts: float | None) -> str | None:
+    return None if ts is None else datetime.fromtimestamp(ts).strftime("%d/%m %H:%M")
+
+
+def _rnd(v, n: int = 1):
+    return round(v, n) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def _hours_arg(h, default: float, maximum: float = 24 * 7) -> float:
+    try:
+        h = float(h)
+    except (TypeError, ValueError):
+        return default
+    return min(max(h, 1.0), maximum)
+
+
+@_machine_tool
+def _tool_estado_atual() -> dict:
+    user, m = _ask_ctx()
+    c = _c(user, m.id)
+    st, vals = c.status(), c.values
+    kpis = {}
+    for tag, meta in KPI_META.items():
+        v = vals.get(tag)
+        if v is not None and meta["group"] != "temperatura":
+            kpis[meta["label"]] = f"{_rnd(v, 2)} {meta['unit']}".strip()
+    zonas = [{"zona": z[0], "atual_C": _rnd(vals.get(z[1])), "programado_C": _rnd(vals.get(z[2]))}
+             for z in _zones(m, c) if vals.get(z[1]) is not None]
+    store = _fleet().store
+    mold = store.mounted_mold(m.id)
+    running = [o for o in store.list_orders(m.id) if o.status == RUNNING]
+    return {
+        "maquina": m.name, "tipo": m.kind, "comunicando": st["connected"], "estado": st["state"],
+        "ultima_leitura": _hm(st["last_ok"]),
+        "alarmes_ativos": [alarm_label(t) for t in st["active_alarms"]],
+        "indicadores": kpis, "temperaturas_canhao": zonas,
+        "molde": ({"codigo": mold.get("mold_code"), "cavidades_ativas": mold.get("active_cavities")}
+                  if mold and mold.get("mold_id") is not None else None),
+        "ordem_em_andamento": ({"ordem": running[0].code, "produto": running[0].product,
+                                "planejado": running[0].planned, "produzido": int(running[0].produced)}
+                               if running else None),
+    }
+
+
+@_machine_tool
+def _tool_producao(horas: float = 8) -> dict:
+    user, m = _ask_ctx()
+    h = _hours_arg(horas, 8)
+    r = production(m.id, hours=h, user=user)
+    por_hora = [{"inicio": _hm(b), "pecas": int(v)} for b, v in r["per_bucket"]][-48:]
+    return {"periodo_h": h, "pecas_produzidas": int(r["produced"]), "pecas_ruins": int(r["bad"]),
+            "ciclo_medio_s": _rnd(r["avg_cycle"], 2), "intervalo_min": r["bucket_seconds"] // 60,
+            "por_intervalo": por_hora}
+
+
+@_machine_tool
+def _tool_paradas(horas: float = 24) -> dict:
+    user, m = _ask_ctx()
+    h = _hours_arg(horas, 24)
+    r = stops(m.id, hours=h, user=user)
+    return {
+        "periodo_h": h, "paradas": len(r["stops"]), "tempo_parado_min": _rnd(r["total_seconds"] / 60),
+        "sem_motivo": r["unclassified"],
+        "por_motivo": [{"motivo": a["label"], "minutos": _rnd(a["seconds"] / 60), "vezes": a["count"]}
+                       for a in r["summary"][:8]],
+        "ultimas": [{"inicio": _hm(x["started"]), "minutos": _rnd(x["duration"] / 60),
+                     "motivo": x["reason_label"] or "sem motivo", "em_andamento": x["open"]}
+                    for x in r["stops"][:6]],
+    }
+
+
+@_machine_tool
+def _tool_oee(periodo: str = "atual") -> dict:
+    user, m = _ask_ctx()
+    p = periodo if periodo in ("atual", "hoje", "8h", "24h") else "atual"
+    r = oee(m.id, period=p, user=user)
+    pct = lambda v: None if v is None else round(v * 100, 1)  # noqa: E731
+    return {"periodo": r["label"], "oee_pct": pct(r["oee"]), "disponibilidade_pct": pct(r["availability"]),
+            "desempenho_pct": pct(r["performance"]), "qualidade_pct": pct(r["quality"]),
+            "produzindo_min": round(r["run_seconds"] / 60), "parada_nao_planejada_min": round(r["unplanned_stop_seconds"] / 60),
+            "parada_planejada_min": round(r["planned_stop_seconds"] / 60), "sem_comunicacao_min": round(r["no_comm_seconds"] / 60),
+            "ciclos": r["cycles"], "pecas": r["pieces"], "pecas_ruins": r["bad"], "avisos": r["warnings"]}
+
+
+@_machine_tool
+def _tool_ordens() -> dict:
+    user, m = _ask_ctx()
+    out = []
+    for o in list_orders(machine_id=m.id, user=user)["orders"]:
+        if o["status"] == "concluida":
+            continue
+        eta = o.get("eta_seconds")
+        out.append({"ordem": o["code"], "produto": o.get("product"), "status": o["status"],
+                    "planejado": o["planned"], "produzido": o["produced"], "faltam": o["remaining"],
+                    "progresso_pct": o["progress"], "ritmo_pecas_h": o.get("rate_per_hour"),
+                    "previsao_termino_h": None if eta is None else round(eta / 3600, 1)})
+    return {"ordens_abertas": out[:10]}
+
+
+@_machine_tool
+def _tool_alarmes(horas: float = 24) -> dict:
+    user, m = _ask_ctx()
+    h = _hours_arg(horas, 24)
+    r = alarms(m.id, hours=h, user=user)
+    count: dict[str, int] = {}
+    for e in r["events"]:
+        count[e["label"]] = count.get(e["label"], 0) + 1
+    return {"periodo_h": h, "ativos_agora": [a["label"] for a in r["active"]],
+            "ocorrencias": len(r["events"]),
+            "mais_frequentes": [{"alarme": k, "vezes": v} for k, v in sorted(count.items(), key=lambda x: -x[1])[:8]],
+            "ultimos": [{"alarme": e["label"], "inicio": _hm(e.get("started") or e.get("ts")),
+                         "fim": _hm(e.get("ended"))} for e in r["events"][:8]]}
+
+
+@_machine_tool
+def _tool_parametros(horas: float = 24) -> dict:
+    user, m = _ask_ctx()
+    h = _hours_arg(horas, 24)
+    rows = param_changes(m.id, hours=h, user=user)["changes"]
+    return {"periodo_h": h, "alteracoes": len(rows),
+            "ultimas": [{"quando": _hm(x.get("ts")), "parametro": x.get("label"), "antes": _rnd(x.get("old")),
+                         "depois": _rnd(x.get("new"))} for x in rows[:15]]}
+
+
+def _tool_comparar(periodo: str = "7d") -> dict:
+    """Só as máquinas que quem perguntou enxerga (cliente: as dele)."""
+    ctx = _ASK.get()
+    p = str(periodo or "7d").lower().replace(" ", "")
+    p = {"dia": "hoje", "24": "24h", "7": "7d", "semana": "7d", "30": "30d", "mes": "30d", "mês": "30d"}.get(p, p)
+    if p not in compare_calc.PERIODS:
+        p = "7d"
+    fleet = _fleet()
+    visible = [m for m in fleet.store.list() if ctx is not None and _visible(ctx[0], m)]
+    return compare_calc.ranking_summary(compare_calc.compare(
+        fleet, p, machines=visible, client_of=lambda m: _client_name(fleet, m.client_id)))
+
+
+_KB: dict[str, KnowledgeBase] = {}
+
+
+def _kb() -> KnowledgeBase:
+    folder = getattr(_fleet().settings, "conhecimento_dir", "")
+    if folder not in _KB:
+        _KB[folder] = KnowledgeBase(folder)
+    return _KB[folder]
+
+
+_KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY da Chen Hsong",
+              "ads": "painel Beckhoff (ADS)", "inovance": "controlador Inovance", "demo": "dados simulados"}
+
+
+def _machine_desc(m: Machine | None, user: User) -> str:
+    quem = ("um usuário do cliente (só enxerga as máquinas desse cliente)" if user.role == "cliente"
+            else "alguém da equipe Chen Hsong")
+    if m is None:
+        return f"{SEM_MAQUINA_ESCOLHIDA}. Quem pergunta: {quem}"
+    kind = _KIND_DESC.get(m.kind, m.kind)
+    painel = FAMILIAS[familia_da_maquina(m)]
+    return (f"{m.name} (painel {painel}; conexão: {kind}; confirme modelo e controlador com o usuário). "
+            f"Quem pergunta: {quem}")
+
+
+def _tool_manual(busca: str = "", familia: str = "") -> dict:
+    kb = _kb()
+    if not kb.documents:
+        return {"erro": "a base de manuais não está instalada no servidor (pasta CONHECIMENTO_DIR vazia)"}
+    achados = kb.search(str(busca)[:300], str(familia)[:60])
+    if not achados:
+        return {"resultado": "nada encontrado nos manuais para essa busca", "documentos": kb.documents}
+    return {"trechos": achados}
+
+
+_LIBS: dict[str, Library] = {}
+# Trechos de manuais/vídeos que a Senhora Chen consultou nesta pergunta (viram botões na tela).
+_LIB_HITS: contextvars.ContextVar[list | None] = contextvars.ContextVar("lib_hits", default=None)
+
+
+def _lib() -> Library:
+    folder = getattr(_fleet().settings, "biblioteca_dir", "") or "data/biblioteca"
+    if folder not in _LIBS:
+        _LIBS[folder] = Library(folder)
+    return _LIBS[folder]
+
+
+def _lib_families() -> list[str]:
+    ctx = _ASK.get()
+    m = ctx[1] if ctx else None
+    return [familia_da_maquina(m), "geral"] if m is not None else list(FAMILIAS)
+
+
+def _tool_biblioteca(busca: str = "") -> dict:
+    fams = _lib_families()
+    achados = _lib().search(str(busca)[:300], fams)
+    hits = _LIB_HITS.get()
+    if hits is not None:
+        hits += achados
+    achados = [{k: v for k, v in h.items() if k != "minutos_do_trecho"} for h in achados]
+    painel = FAMILIAS[fams[0]] if len(fams) == 2 else "todos os painéis"
+    if not achados:
+        cat = _lib().catalog(fams)
+        return {"resultado": f"nada encontrado nos manuais e vídeos ({painel}) para essa busca",
+                "material_cadastrado": cat or "nenhum manual ou vídeo cadastrado para este painel"}
+    return {"painel": painel, "trechos": achados}
+
+
+def _lib_has_text() -> bool:
+    return any(i.get("transcricao") or i.get("texto_paginas") for i in _lib().items(_lib_families()))
+
+
+_MINUTO = re.compile(r"\b(\d{1,2}:\d{2})\b")
+
+
+def _sources(reply: str, hits: list[dict]) -> list[dict]:
+    """Vídeos/manuais citados na resposta (pelo título), um por arquivo, no minuto que ela citou."""
+    text = lib._fold(reply)
+    cited_minutes = _MINUTO.findall(reply)
+    chosen: dict[tuple, dict] = {}
+    for h in hits:
+        if lib._fold(h["titulo"]) not in text:
+            continue
+        key = (h["familia"], h["id"])
+        minutes = h.get("minutos_do_trecho") or {}
+        said = next((m for m in cited_minutes if m in minutes), None)
+        if said:
+            h = {**h, "minuto": said, "segundos": minutes[said]}
+        if key not in chosen or (said and not chosen[key]["_m"]):
+            chosen[key] = {**h, "_m": bool(said)}
+    keep = ("familia", "id", "titulo", "tipo", "minuto", "segundos", "pagina")
+    return [{k: h.get(k) for k in keep} for h in chosen.values()][:3]
+
+
+_H = {"type": "object", "properties": {"horas": {"type": "number", "description": "período em horas (1 a 168)"}}}
+_NONE = {"type": "object", "properties": {}}
+ASSISTANT_TOOLS = [
+    Tool("estado_atual", "Situação agora da injetora escolhida: comunicação, estado, alarmes ativos, indicadores do último ciclo, temperaturas, molde e ordem em andamento.", _NONE, _tool_estado_atual),
+    Tool("producao", "Peças produzidas, peças ruins e ciclo médio no período, com peças por intervalo (hora).", _H, _tool_producao),
+    Tool("paradas", "Paradas no período: tempo parado, quantidade, paradas sem motivo e tempo por motivo.", _H, _tool_paradas),
+    Tool("oee", "OEE e suas três partes (disponibilidade, desempenho, qualidade) com os tempos de perda.",
+         {"type": "object", "properties": {"periodo": {"type": "string", "enum": ["atual", "hoje", "8h", "24h"],
+                                                       "description": "atual = turno atual (ou hoje sem turnos)"}}}, _tool_oee),
+    Tool("ordens", "Ordens de produção abertas da máquina: planejado, produzido, faltam, ritmo e previsão de término.", _NONE, _tool_ordens),
+    Tool("alarmes", "Alarmes ativos agora e ocorrências no período, com os mais frequentes.", _H, _tool_alarmes),
+    Tool("parametros_alterados", "Alterações de parâmetros da máquina no período (antes e depois).", _H, _tool_parametros),
+    Tool("comparar_maquinas", "Compara as máquinas que a pessoa enxerga, no mesmo período: peças, refugo, OEE (disponibilidade, desempenho, qualidade), horas produzindo e paradas, maior motivo de parada, ciclo médio x padrão e peças por hora, já com ranking. Use para 'qual rendeu mais/menos', 'compare as máquinas', 'ranking'.",
+         {"type": "object", "properties": {
+             "periodo": {"type": "string", "enum": ["hoje", "24h", "7d", "30d"], "description": "período (padrão 7d)"}}},
+         _tool_comparar),
+    Tool("manual_chen_hsong", "Busca na base técnica da Chen Hsong: alarmes B&R SmartMold 9 e Inovance ES810, triagem por sintoma e catálogos (DM III, FOCUS SVP/2, JM MK6, MK6 Large, MK6 PRO, MK6.6/BR, JM-PET, SM TP, SPARK AE/EH, SPEED Servo, UPVC). Devolve trechos com documento e página.",
+         {"type": "object", "properties": {
+             "busca": {"type": "string", "description": "palavras-chave: código e texto do alarme, sintoma, peça ou especificação"},
+             "familia": {"type": "string", "description": "família/modelo/controlador, se souber (ex.: JM MK6 PRO, B&R SmartMold 9)"}},
+          "required": ["busca"]}, _tool_manual),
+    Tool("manuais_e_videos", "Busca nos vídeos de treinamento e manuais cadastrados para o PAINEL desta máquina (CHY, B&R, Beckhoff ou Inovance) e nos gerais: como operar, ajustar, configurar, onde fica cada tela. Devolve trechos com título, minuto do vídeo (ou página do manual).",
+         {"type": "object", "properties": {
+             "busca": {"type": "string", "description": "o que a pessoa quer saber, em palavras-chave"}},
+          "required": ["busca"]}, _tool_biblioteca, has_content=lambda: _lib_has_text()),
+]
+
+
+def _assistant() -> Assistant:
+    s = _fleet().settings
+    cfgs = build_configs(getattr(s, "ia_provider", "groq"), getattr(s, "ia_api_key", ""),
+                         getattr(s, "ia_model", ""), getattr(s, "ia_base_url", ""), getattr(s, "ia_keys", None))
+    return Assistant(cfgs, ASSISTANT_TOOLS, transport=getattr(app.state, "assistant_transport", None))
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatIn(BaseModel):
+    messages: list[ChatMessage]
+    machine_id: int | None = None  # None: a única máquina que a pessoa vê, se for uma só
+
+
+@app.get("/api/assistant/status")
+def assistant_status(user: User = Depends(auth.current_user)):
+    a = _assistant()
+    _, model = a.config.resolved()
+    limit = int(getattr(_fleet().settings, "ia_limite_dia_cliente", 0) or 0)
+    return {"configured": bool(a.ready), "provider": a.config.provider, "model": model,
+            "providers": [c.provider for c in a.ready], "voice": bool(a.stt_ready),
+            "knowledge": [d for d in _kb().documents if d != "Introdução"],
+            "tts": getattr(_fleet().settings, "ia_tts", ""),
+            "tools": [t.name for t in ASSISTANT_TOOLS],
+            "limit_per_day": limit if user.role == "cliente" else 0,
+            "used_today": _questions_today(user) if user.role == "cliente" and limit else None}
+
+
+def _questions_today(user: User) -> int:
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return sum(1 for r in _fleet().accounts.audit(user_id=user.id, since=midnight, limit=10000)
+               if r["action"] == "assistente")
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(body: ChatIn, request: Request, user: User = Depends(auth.current_user)):
+    if body.machine_id is not None:
+        m = _machine_or_404(user, body.machine_id)
+    else:
+        mine = [x for x in _fleet().store.list() if _visible(user, x)]
+        m = mine[0] if len(mine) == 1 else None
+    limit = int(getattr(_fleet().settings, "ia_limite_dia_cliente", 0) or 0)
+    if user.role == "cliente" and limit and _questions_today(user) >= limit:
+        raise HTTPException(429, f"Você chegou ao limite de {limit} perguntas por dia para a Senhora Chen. "
+                                 "Amanhã libera de novo.")
+    hits: list[dict] = []
+    t_hits, t_ask = _LIB_HITS.set(hits), _ASK.set((user, m))
+    try:
+        reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], _machine_desc(m, user),
+                                       _kb().guide())
+    except AssistantError as exc:
+        raise HTTPException(503, str(exc))
+    finally:
+        _LIB_HITS.reset(t_hits)
+        _ASK.reset(t_ask)
+    _fleet().accounts.log("assistente", user, machine_id=m.id if m else None, client_id=m.client_id if m else None,
+                          ip=auth._ip(request),
+                          detail=f"perguntou à Senhora Chen ({'máquina ' + m.name if m else 'sem máquina escolhida'})")
+    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider,
+            "fontes": _sources(reply.text, hits)}
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(max_length=6000)
+
+
+@app.post("/api/assistant/speak")
+async def assistant_speak(body: SpeakIn, user: User = Depends(auth.current_user)):
+    """Texto -> mp3 com voz natural. 503 = a tela usa a voz do navegador."""
+    s = _fleet().settings
+    keys = getattr(s, "ia_keys", None) or {}
+    try:
+        audio, provider = await synthesize(body.text, getattr(s, "ia_tts", ""), getattr(s, "ia_tts_voice", ""),
+                                           keys.get("openai", ""),
+                                           transport=getattr(app.state, "assistant_transport", None))
+    except TTSError as exc:
+        raise HTTPException(503, f"Voz natural indisponível ({exc}).")
+    return Response(audio, media_type="audio/mpeg", headers={"X-Voz": provider, "Cache-Control": "no-store"})
+
+
+@app.get("/api/assistant/speak")
+async def assistant_speak_stream(t: str = Query("", max_length=6000), user: User = Depends(auth.current_user)):
+    """Mesma voz, mas em streaming: o navegador começa a tocar no 1º pedaço (GET para o <audio>)."""
+    s = _fleet().settings
+    keys = getattr(s, "ia_keys", None) or {}
+    try:
+        chunks, provider = await tts_stream(t, getattr(s, "ia_tts", ""), getattr(s, "ia_tts_voice", ""),
+                                            keys.get("openai", ""),
+                                            transport=getattr(app.state, "assistant_transport", None))
+    except TTSError as exc:
+        raise HTTPException(503, f"Voz natural indisponível ({exc}).")
+    return StreamingResponse(chunks, media_type="audio/mpeg", headers={"X-Voz": provider, "Cache-Control": "no-store"})
+
+
+@app.post("/api/assistant/transcribe")
+async def assistant_transcribe(request: Request, user: User = Depends(auth.current_user)):
+    """Voz -> texto. Corpo = o áudio gravado no navegador (sem multipart)."""
+    audio = await request.body()
+    if len(audio) > 10 * 1024 * 1024:
+        raise HTTPException(413, "Áudio grande demais.")
+    try:
+        text = await _assistant().transcribe(audio, request.headers.get("content-type", "audio/webm"))
+    except AssistantError as exc:
+        raise HTTPException(503, str(exc))
+    return {"text": text}
 
 
 # ---- moldes: um catálogo por cliente ------------------------------------------------

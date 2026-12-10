@@ -174,6 +174,11 @@ class Fleet:
     def runtime(self, machine_id: int) -> MachineRuntime | None:
         return self._runtimes.get(machine_id)
 
+    def storage_of(self, machine_id: int):
+        """Histórico da máquina que já está aberto pela coleta (None se ela não está coletando)."""
+        rt = self._runtimes.get(machine_id)
+        return rt.collector.storage if rt is not None and rt.collector is not None else None
+
     def runtimes(self) -> list[MachineRuntime]:
         return list(self._runtimes.values())
 

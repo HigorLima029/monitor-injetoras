@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.machines import Machine, MachineStore
-from app.manager import MachineManager
+from app.manager import Fleet
 from tests.test_api_machines import _settings
 
 
@@ -66,32 +66,34 @@ class FakeLLM:
 
 
 @pytest.fixture
-def api(tmp_path):
+def api(tmp_path, monkeypatch, accounts, client_as):
+    """Cliente da ABC logado; ele vê só a JM208 (a máquina da XYZ existe, mas não para ele)."""
     store = MachineStore(str(tmp_path / "m.db"))
-    a = store.add(Machine(None, "JM208", "demo", "127.0.0.1")).id
-    store.set_active(a)
+    abc = accounts.add_client("ABC").id
+    xyz = accounts.add_client("XYZ").id
+    store.add(Machine(None, "JM208", "demo", "127.0.0.1", client_id=abc))
+    store.add(Machine(None, "Outra XYZ", "demo", "127.0.0.2", client_id=xyz))
     settings = _settings(tmp_path)
     settings.ia_provider, settings.ia_api_key, settings.ia_model, settings.ia_base_url = "groq", "chave-teste", "", ""
+    settings.ia_limite_dia_cliente = 0
     kb = tmp_path / "conhecimento"
     kb.mkdir()
     (kb / "manual.txt").write_text(MANUAL, encoding="utf-8")
     settings.conhecimento_dir = str(kb)
-    main.app.state.manager = MachineManager(store, settings)
+    settings.biblioteca_dir = str(tmp_path / "biblioteca")
+    monkeypatch.setattr(main.app.state, "fleet", Fleet(store, settings), raising=False)
     fake = FakeLLM()
-    main.app.state.assistant_transport = httpx.MockTransport(fake)
-    try:
-        with TestClient(main.app) as client:
-            yield client, fake, settings
-    finally:
-        del main.app.state.manager
-        del main.app.state.assistant_transport
+    monkeypatch.setattr(main.app.state, "assistant_transport", httpx.MockTransport(fake), raising=False)
+    client = client_as("cliente", abc)
+    client.ids = {"abc": abc, "xyz": xyz, "store": store}
+    yield client, fake, settings
 
 
 def test_status(api):
     client, _, settings = api
     st = client.get("/api/assistant/status").json()
     assert st["configured"] is True and st["provider"] == "groq" and st["model"] == "openai/gpt-oss-120b"
-    assert "producao" in st["tools"] and "perifericos" in st["tools"]
+    assert "producao" in st["tools"] and "comparar_maquinas" in st["tools"]
     settings.ia_api_key = ""
     assert client.get("/api/assistant/status").json()["configured"] is False
 
@@ -381,3 +383,64 @@ def test_groq_tool_use_failed_tenta_de_novo(api):
     falhas["n"] = -10  # falha sempre: desiste com mensagem clara
     r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "Quanto produziu?"}]})
     assert r.status_code == 503 and "Pergunte de novo" in r.json()["detail"]
+
+
+def _ask(client, text="Quanto produziu?", **extra):
+    return client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": text}], **extra})
+
+
+def test_cliente_nao_pergunta_sobre_maquina_de_outro(api):
+    client, fake, _ = api
+    store = client.ids["store"]
+    outra = next(m.id for m in store.list() if m.name == "Outra XYZ")
+    assert _ask(client, machine_id=outra).status_code == 404
+    assert fake.requests == []  # nem chegou a chamar a IA
+
+
+def test_comparar_so_mostra_as_maquinas_do_cliente(api):
+    client, fake, _ = api
+    fake.calls = [("comparar_maquinas", {"periodo": "24h"})]
+    assert _ask(client, "qual rendeu mais?").status_code == 200
+    out = json.loads([m for m in fake.requests[-1]["body"]["messages"] if m["role"] == "tool"][0]["content"])
+    assert "Outra XYZ" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_equipe_sem_maquina_escolhida(api, client_as):
+    _, fake, _ = api
+    mae = client_as("mae")
+    fake.calls = [("producao", {}), ("comparar_maquinas", {})]
+    r = _ask(mae, "resumo da fábrica")
+    assert r.status_code == 200, r.text
+    first = fake.requests[0]["body"]["messages"][0]["content"]
+    assert "nenhuma máquina escolhida" in first
+    outs = [json.loads(m["content"]) for m in fake.requests[-1]["body"]["messages"] if m["role"] == "tool"]
+    assert "escolher a máquina" in outs[0]["erro"] and "erro" not in outs[1]
+
+
+def test_cada_pergunta_fica_nos_registros(api, accounts):
+    client, _, _ = api
+    _ask(client)
+    [r] = [r for r in accounts.audit() if r["action"] == "assistente"]
+    assert "JM208" in r["detail"] and r["client_id"] == client.ids["abc"]
+    assert "Quanto produziu" not in r["detail"]  # o texto da pergunta não vai para os registros
+
+
+def test_limite_por_dia_so_para_cliente(api, client_as):
+    client, _, settings = api
+    settings.ia_limite_dia_cliente = 1
+    assert _ask(client).status_code == 200
+    r = _ask(client)
+    assert r.status_code == 429 and "limite" in r.json()["detail"].lower()
+    mae = client_as("mae")
+    store = client.ids["store"]
+    jm = next(m.id for m in store.list() if m.name == "JM208")
+    assert _ask(mae, machine_id=jm).status_code == 200 and _ask(mae, machine_id=jm).status_code == 200
+    settings.ia_limite_dia_cliente = 0  # 0 = sem limite
+    assert _ask(client).status_code == 200
+
+
+def test_precisa_estar_logado(api):
+    from tests.conftest import HttpsClient
+    anon = HttpsClient()
+    assert anon.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "oi"}]}).status_code == 401
+    assert anon.get("/api/assistant/status").status_code == 401
