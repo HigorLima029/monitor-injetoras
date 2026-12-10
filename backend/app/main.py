@@ -35,6 +35,7 @@ from .config import settings
 from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settings
 from .molds import Mold
 from .orders import RUNNING, Order
+from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
@@ -880,6 +881,19 @@ def _tool_parametros(horas: float = 24) -> dict:
                          "depois": _rnd(x.get("new"))} for x in rows[:15]]}
 
 
+@_machine_tool
+def _tool_perifericos() -> dict:
+    user, m = _ask_ctx()
+    live_ = peripherals_live(m.id, as_="cliente", user=user)["peripherals"]  # sem dados de conexão
+    ev = peripheral_events(m.id, hours=24, user=user)["events"]
+    return {
+        "perifericos": [{"nome": p["name"], "tipo": p["kind_label"], "estado": p["estado"], "situacao": p["state"],
+                         "comunicando": p["connected"], "alarmes_ativos": p["active_events"]} for p in live_],
+        "eventos_24h": [{"periferico": e["peripheral_name"], "evento": e["label"], "inicio": _hm(e["started"]),
+                         "fim": _hm(e["ended"])} for e in ev[:10]],
+    }
+
+
 def _tool_comparar(periodo: str = "7d") -> dict:
     """Só as máquinas que quem perguntou enxerga (cliente: as dele)."""
     ctx = _ASK.get()
@@ -1012,6 +1026,7 @@ ASSISTANT_TOOLS = [
          {"type": "object", "properties": {
              "busca": {"type": "string", "description": "o que a pessoa quer saber, em palavras-chave"}},
           "required": ["busca"]}, _tool_biblioteca, has_content=lambda: _lib_has_text()),
+    Tool("perifericos", "Periféricos ligados à máquina (ex.: alimentador Shini): estado agora e eventos das últimas 24 h.", _NONE, _tool_perifericos),
 ]
 
 
@@ -1545,6 +1560,114 @@ def factory(user: User = Depends(auth.current_user)):
               "availability": availability, "performance": performance, "quality": quality, "oee": oee_total}
     return {"label": data["label"], "machines": sorted(rows, key=lambda r: r["name"]), "totals": totals,
             "alarms": alarms[:12]}
+
+
+# ---- periféricos (ex.: alimentador Shini): só leitura ---------------------------------------
+# Estado ao vivo e eventos: quem vê a máquina (cliente sem IP, porta, endereço, erro técnico e notas).
+# Cadastro (tem IP e porta): equipe vê; só a conta mãe muda (igual ao cadastro da máquina).
+_PERI_HIDDEN = ("host", "port", "url", "last_error", "notes")
+
+
+class PeripheralIn(BaseModel):
+    name: str = Field(max_length=80)
+    kind: str = SHINI
+    host: str = Field(max_length=120)
+    port: int | None = None  # None = porta padrão do tipo (Shini: 4841)
+    enabled: bool = True
+    notes: str = Field("", max_length=500)
+
+
+class PeripheralUpdate(BaseModel):
+    name: str | None = Field(None, max_length=80)
+    kind: str | None = None
+    host: str | None = Field(None, max_length=120)
+    port: int | None = None
+    enabled: bool | None = None
+    notes: str | None = Field(None, max_length=500)
+
+
+def _peripheral_or_404(user: User, pid: int) -> tuple[Peripheral, Machine]:
+    p = _fleet().store.get_peripheral(pid)
+    m = _fleet().store.get(p.machine_id) if p else None
+    if p is None or m is None or not _visible(user, m):
+        raise HTTPException(404, "Periférico não encontrado.")
+    return p, m
+
+
+def _peri_audit(request: Request, user: User, m: Machine, detail: str) -> None:
+    _fleet().accounts.log("cadastro", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
+                          detail=detail)
+
+
+@app.get("/api/peripheral-kinds")
+def peripheral_kinds(user: User = Depends(auth.current_user)):
+    return {"kinds": [{"kind": k, "label": label, "default_port": PERI_DEFAULT_PORT.get(k, 4840)}
+                      for k, label in PERI_KINDS.items()]}
+
+
+@app.get("/api/machines/{id}/peripherals")
+def list_peripherals(id: int, user: User = Depends(auth.current_user)):
+    _machine_or_404(user, id)
+    _require(user, "mae", "tecnico")
+    return {"peripherals": [p.public() for p in _fleet().store.list_peripherals(id)]}
+
+
+@app.post("/api/machines/{id}/peripherals", status_code=201)
+async def add_peripheral(id: int, body: PeripheralIn, request: Request, user: User = Depends(auth.current_user)):
+    m = _machine_or_404(user, id)
+    _require(user, "mae")
+    data = body.model_dump()
+    if data["port"] is None:
+        data["port"] = PERI_DEFAULT_PORT.get(data["kind"], 4840)
+    try:
+        p = _fleet().store.add_peripheral(Peripheral(None, id, **data))
+    except KeyError:
+        raise HTTPException(404, NAO_ENCONTRADA)
+    except ValueError as exc:
+        raise HTTPException(422, _msg(exc))
+    await _fleet().reload_peripherals(id)
+    _peri_audit(request, user, m, f"adicionou o periférico {p.name} na máquina {m.name}")
+    return p.public()
+
+
+@app.put("/api/peripherals/{pid}")
+async def update_peripheral(pid: int, body: PeripheralUpdate, request: Request, user: User = Depends(auth.current_user)):
+    before, m = _peripheral_or_404(user, pid)
+    _require(user, "mae")
+    changes = body.model_dump(exclude_unset=True)
+    try:
+        p = _fleet().store.update_peripheral(pid, changes)
+    except ValueError as exc:
+        raise HTTPException(422, _msg(exc))
+    await _fleet().reload_peripherals(before.machine_id)
+    _peri_audit(request, user, m, f"alterou o periférico {p.name} da máquina {m.name}: {', '.join(sorted(changes)) or 'nada'}")
+    return p.public()
+
+
+@app.delete("/api/peripherals/{pid}", status_code=204)
+async def delete_peripheral(pid: int, request: Request, user: User = Depends(auth.current_user)):
+    p, m = _peripheral_or_404(user, pid)
+    _require(user, "mae")
+    _fleet().store.delete_peripheral(pid)
+    await _fleet().reload_peripherals(p.machine_id)
+    _peri_audit(request, user, m, f"removeu o periférico {p.name} da máquina {m.name}")
+    return Response(status_code=204)
+
+
+@app.get("/api/machines/{id}/peripherals/live")
+def peripherals_live(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.current_user)):
+    """Periféricos da máquina com o último estado lido (só leitura)."""
+    _machine_or_404(user, id)
+    rows = _fleet().peripherals_live(id)
+    if _hide(user, as_):
+        rows = [{k: v for k, v in r.items() if k not in _PERI_HIDDEN} for r in rows]
+    return {"peripherals": rows}
+
+
+@app.get("/api/machines/{id}/peripherals/events")
+def peripheral_events(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
+    c = _c(user, id)
+    return {"events": c.storage.peripheral_events(time.time() - hours * 3600)}
 
 
 # ---- moldes: um catálogo por cliente ------------------------------------------------

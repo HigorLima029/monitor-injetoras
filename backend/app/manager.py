@@ -65,6 +65,7 @@ class MachineRuntime:
         self.settings = settings
         self.clock = clock
         self.collector: Collector | None = None
+        self.peripherals: dict = {}  # id do periférico -> PeripheralWatcher (grava no histórico da máquina)
         self.hub: VncHub | None = None
         self.bridge = None
         self.bridge_task: asyncio.Task | None = None
@@ -131,12 +132,13 @@ class MachineRuntime:
 
 class Fleet:
     def __init__(self, store: MachineStore, settings, accounts=None, source_factory=None,
-                 bridge_factory=None, clock=time.monotonic):
+                 bridge_factory=None, clock=time.monotonic, peripheral_source_factory=None):
         self.store = store
         self.settings = settings
         self.accounts = accounts  # o app define na subida se vier None
         self.source_factory = source_factory  # testes: fábrica(machine) -> fonte
         self.bridge_factory = bridge_factory  # testes: fábrica(machine) -> ponte (sem Wine/Xvfb)
+        self.peripheral_source_factory = peripheral_source_factory  # testes: fábrica(periférico) -> fonte
         self.clock = clock
         self.close_timeout = CLOSE_TIMEOUT
         self.tick_interval = TICK_INTERVAL
@@ -415,6 +417,55 @@ class Fleet:
             collector.storage.close()
             raise
         rt.collector = collector
+        self._start_peripherals(rt)
+
+    # ---- periféricos (ex.: alimentador Shini): só leitura ----------------------
+    def _start_peripherals(self, rt: MachineRuntime) -> None:
+        """Liga a leitura dos periféricos ativos da máquina (gravam no histórico dela)."""
+        if rt.collector is None:
+            return
+        poll = getattr(self.settings, "poll_seconds", 5)
+        factory = self.peripheral_source_factory
+        if factory is None and rt.machine.kind == "demo":
+            factory = lambda p: DemoShiniSource()  # noqa: E731  máquina simulada: periférico simulado também
+        for p in self.store.list_peripherals(rt.machine.id):
+            if not p.enabled or p.id in rt.peripherals:
+                continue
+            try:
+                w = PeripheralWatcher(p, rt.collector.storage, poll_seconds=poll, source_factory=factory)
+                w.start()
+                rt.peripherals[p.id] = w
+            except Exception:  # periférico nunca impede a máquina de coletar
+                log.exception("falha ao ligar o periférico %s", p.name)
+
+    async def _stop_peripherals(self, rt: MachineRuntime) -> None:
+        watchers, rt.peripherals = list(rt.peripherals.values()), {}
+        for w in watchers:
+            await self._bounded(f"periférico {w.p.name}", w.stop())
+
+    async def reload_peripherals(self, machine_id: int) -> None:
+        """Cadastro de periférico mudou: religa só os periféricos, sem reabrir a máquina."""
+        async with self._lock(machine_id):
+            rt = self._runtimes.get(machine_id)
+            if rt is None:
+                return
+            await self._stop_peripherals(rt)
+            self._start_peripherals(rt)
+
+    def peripherals_live(self, machine_id: int) -> list[dict]:
+        rt = self._runtimes.get(machine_id)
+        out = []
+        for p in self.store.list_peripherals(machine_id):
+            w = rt.peripherals.get(p.id) if rt is not None else None
+            if w is not None:
+                out.append(w.snapshot())
+            else:
+                out.append({**p.public(), "connected": False, "online": False,
+                            "state": "desativado" if not p.enabled else "offline",
+                            "estado": "Leitura desativada" if not p.enabled else "Sem comunicação",
+                            "last_ok": None, "last_error": None, "active_events": [],
+                            "acao": {}, "io": {}, "params": [], "counters": {}})
+        return out
 
     # ---- tela ao vivo (sob demanda) -----------------------------------------
     async def open_screen(self, machine_id: int) -> VncHub | None:
@@ -536,6 +587,7 @@ class Fleet:
             log.exception("falha ao fechar %s", what)
 
     async def _close_parts(self, rt: MachineRuntime, reason: str) -> None:
+        await self._stop_peripherals(rt)  # antes do coletor: gravam no mesmo histórico
         c = rt.collector
         rt.collector = None
         try:

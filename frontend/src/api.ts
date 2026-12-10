@@ -83,11 +83,12 @@ export interface Peripheral {
   kind: string
   kind_label: string
   name: string
-  host: string
-  port: number
+  /** Só para a equipe (cliente não recebe dados de conexão). */
+  host?: string
+  port?: number
   enabled: boolean
-  notes: string
-  url: string
+  notes?: string
+  url?: string
 }
 
 export type PeripheralState = 'succao' | 'standby' | 'alarme' | 'offline' | 'desligado' | 'desativado' | 'outro'

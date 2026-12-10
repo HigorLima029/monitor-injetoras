@@ -4,6 +4,7 @@ import type { Alarms, History, Info, Live, Order, Production, TagRow } from './a
 import { num, usePoll } from './api'
 import { OeeCard, OeeTable } from './OeeCard'
 import { OrderProgress } from './OrdersPage'
+import { PeripheralCards } from './PeripheralCards'
 import { BucketBars, mergeSeries, TrendChart } from './components/charts'
 import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './components/widgets'
 import { dateTime, duration, fmt, fmtValue } from './format'
@@ -52,7 +53,6 @@ export function Overview({ info, live, tokens, api }: PageProps) {
 
   return (
     <div className="stack">
-      {/* Etapa B: periféricos voltam com a tela deles (por máquina) */}
       {order && (
         <section className="panel order-now" aria-label="Ordem em andamento">
           <div className="panel-head">
@@ -64,6 +64,7 @@ export function Overview({ info, live, tokens, api }: PageProps) {
         </section>
       )}
       <OeeCard api={api} />
+      <PeripheralCards machineName={info.machine_name} api={api} />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
           value={fmt(prod?.produced ?? null, 0)}
