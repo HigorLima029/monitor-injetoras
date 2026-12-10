@@ -17,10 +17,10 @@ import { AlarmsPage, Overview, ProductionPage, Temperatures, Variables, type Pag
 import { useTheme, type ThemeChoice } from './theme'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
-const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean }) => ReactNode }[] = [
+const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
   { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => <HmiPanel status={p.live?.status ?? null} api={p.api} /> },
-  { id: 'tela', label: 'Tela ao vivo', icon: <MonitorPlay size={18} />, render: (p) => <TelaAoVivo key={`${p.info.machine_id}-${p.asClient}`} machineId={p.info.machine_id} machineName={p.info.machine_name} kind={p.info.kind} asClient={p.asClient} /> },
+  { id: 'tela', label: 'Tela ao vivo', icon: <MonitorPlay size={18} />, render: (p) => <TelaAoVivo key={`${p.info.machine_id}-${p.asClient}`} me={p.me} machineId={p.info.machine_id} machineName={p.info.machine_name} kind={p.info.kind} asClient={p.asClient} /> },
   { id: 'temperaturas', label: 'Temperaturas', icon: <Thermometer size={18} />, render: (p) => <Temperatures {...p} /> },
   { id: 'producao', label: 'Produção', icon: <Package size={18} />, render: (p) => <ProductionPage {...p} /> },
   { id: 'alarmes', label: 'Alarmes', icon: <AlertTriangle size={18} />, render: (p) => <AlarmsPage {...p} /> },
@@ -207,13 +207,13 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
                 <AlertTriangle size={18} aria-hidden="true" />
                 <p>
                   Sem conexão com {current.kind === 'ads' ? 'o controlador' : 'a máquina'}. O Monitor tenta de novo sozinho.
-                  {status.last_error && <> Último erro: <span className="muted">{status.last_error}</span>.</>}
+                  {staff && !viewAsClient && status.last_error && <> Último erro: <span className="muted">{status.last_error.replace(/\.+$/, '')}</span>.</>}
                 </p>
               </div>
             )}
             {current && !linked && <p className="muted small">Reconectando ao fluxo ao vivo…</p>}
 
-            {current && page ? page.render({ info: current, live, tokens, now, api, asClient: viewAsClient }) : !info.error && <p className="muted">Carregando…</p>}
+            {current && page ? page.render({ info: current, live, tokens, now, api, asClient: viewAsClient, me }) : !info.error && <p className="muted">Carregando…</p>}
           </>
         )}
       </main>

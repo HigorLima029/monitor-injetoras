@@ -497,3 +497,12 @@ td.right-num, th.right-num { text-align: right; }
   color: var(--rail-ink); display: flex; gap: 8px; align-items: center; text-decoration: none;
 }
 .rail-foot .foot-link[aria-current='page'] { background: var(--rail-active); color: #fff; }
+/* ---- tela ao vivo: autorização e confirmação ------------------------------------ */
+.vnc-bar.support { flex-wrap: wrap; }
+.vnc-bar.support.on { border-left: 3px solid var(--good, #16a34a); }
+.vnc-bar.support.behalf { border-left: 3px solid var(--warning, #d97706); background: color-mix(in srgb, var(--warning, #d97706) 10%, var(--panel)); }
+.confirm-take { flex-wrap: wrap; align-items: end; gap: 10px 12px; }
+.confirm-take .field input { min-width: 200px; }
+.behalf-form { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; flex-basis: 100%; }
+.behalf-form .field { flex: 1 1 280px; }
+.vnc-bar.support > span:not(.spacer) { flex: 1 1 320px; }

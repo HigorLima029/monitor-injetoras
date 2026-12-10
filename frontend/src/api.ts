@@ -160,6 +160,9 @@ export interface VncStatus {
   events?: { time: number; text: string }[]
   /** Só na Beckhoff: estado da ponte que abre o CERHost (Wine) e o serve pelo hub VNC. */
   bridge?: { state: 'stopped' | 'missing' | 'starting' | 'connecting' | 'connected' | 'error'; error: string | null }
+  /** Autorização de suporte do cliente (máquina em preparação: needed = false). */
+  support?: Support
+  open?: boolean
 }
 
 /** Evento disparado em qualquer 401 fora do login: o App volta para a tela de login. */
@@ -360,3 +363,10 @@ export const saveUser = (body: Partial<Omit<UserRow, 'id' | 'client_name' | 'has
   id === undefined ? send<UserRow>('POST', '/api/users', body) : send<UserRow>('PUT', `/api/users/${id}`, body)
 export const resetPassword = (id: number, password: string) => send<void>('POST', `/api/users/${id}/password`, { password })
 export const changeMyPassword = (current: string, next: string) => send<void>('POST', '/api/me/password', { current, new: next })
+
+/* ---- tela ao vivo: autorização do cliente e controle ----------------------------- */
+export const authorizeSupport = (machineId: number, body: { minutes?: number; on_behalf?: boolean; reason?: string } = {}) =>
+  send<{ support: Support; expires: number }>('POST', `/api/machines/${machineId}/support`, body)
+export const endSupport = (machineId: number) => send<{ ok: boolean; support: Support }>('DELETE', `/api/machines/${machineId}/support`)
+export const vncControl = (machineId: number, body: { sid: string; action: 'take' | 'release'; password?: string; code?: string }) =>
+  send<{ ok: boolean; message?: string }>('POST', `/api/machines/${machineId}/vnc/control`, body)
