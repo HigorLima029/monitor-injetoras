@@ -917,7 +917,7 @@ def _kb() -> KnowledgeBase:
     return _KB[folder]
 
 
-_KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY da Chen Hsong",
+_KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY da Chen Hsong", "chy_painel": "painel CHY lido direto (OPC-UA do painel)",
               "ads": "painel Beckhoff (ADS)", "inovance": "controlador Inovance", "demo": "dados simulados"}
 
 
@@ -1980,6 +1980,9 @@ def _zones(m: Machine, c: Collector):
     B&R (Euromap 63): so as zonas ligadas no painel, sem bico."""
     if m.profile == "ads":
         return ADS_ZONES
+    if m.profile == "chy_painel":  # ate 8 zonas, sem bico separado: so as programadas
+        active = [z for z in ADS_ZONES if (to_number(c.values.get(z[2])) or 0) > 0]
+        return active or ADS_ZONES[:5]
     if m.profile != "em63":
         return BARREL_ZONES
     zones = [z for z in BARREL_ZONES if z[0] != "Bico"]

@@ -29,7 +29,7 @@ from .knowledge import _split, tokens
 log = logging.getLogger("biblioteca")
 
 FAMILIAS = {"geral": "Geral (todas)", "chy": "CHY", "br": "B&R", "beckhoff": "Beckhoff", "inovance": "Inovance"}
-_KIND_FAMILIA = {"chy": "chy", "em63": "br", "ads": "beckhoff", "inovance": "inovance"}
+_KIND_FAMILIA = {"chy": "chy", "chy_painel": "chy", "em63": "br", "ads": "beckhoff", "inovance": "inovance"}
 
 VIDEO_EXTS = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4"}
 DOC_EXTS = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",

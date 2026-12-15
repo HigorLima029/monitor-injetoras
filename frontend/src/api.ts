@@ -26,7 +26,7 @@ export interface Zone {
   max: string
 }
 
-export type MachineKind = 'chy' | 'em63' | 'ads' | 'inovance' | 'demo'
+export type MachineKind = 'chy' | 'chy_painel' | 'em63' | 'ads' | 'inovance' | 'demo'
 
 export interface MachineStatus {
   online: boolean | null
@@ -46,7 +46,7 @@ export interface Machine {
   client_name: string
   name: string
   kind: MachineKind
-  profile: 'chy' | 'em63' | 'ads' | 'inovance'
+  profile: 'chy' | 'chy_painel' | 'em63' | 'ads' | 'inovance'
   status?: MachineStatus
   vnc?: boolean
   /** versão (mtime) da imagem da máquina; null = sem imagem */
@@ -180,7 +180,7 @@ export interface Info {
   /** Só para conta mãe e técnico (fora do "ver como o cliente"). */
   opcua_url?: string
   simulate: boolean
-  profile?: 'chy' | 'em63' | 'ads' | 'inovance'
+  profile?: 'chy' | 'chy_painel' | 'em63' | 'ads' | 'inovance'
   vnc?: boolean
   vnc_control?: boolean
   /** Família do painel (biblioteca de manuais e vídeos): chy, br, beckhoff, inovance. */

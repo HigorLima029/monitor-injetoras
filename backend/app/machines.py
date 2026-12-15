@@ -16,9 +16,9 @@ from .stops import REASON_SCHEMA, ReasonMixin
 
 log = logging.getLogger(__name__)
 
-KINDS = ("chy", "em63", "ads", "inovance", "demo")
-_PROFILE = {"chy": "chy", "em63": "em63", "ads": "ads", "inovance": "inovance", "demo": "chy"}
-_NAMESPACE = {"chy": 1, "em63": 6, "ads": 1, "inovance": 1, "demo": 1}
+KINDS = ("chy", "chy_painel", "em63", "ads", "inovance", "demo")
+_PROFILE = {"chy": "chy", "chy_painel": "chy_painel", "em63": "em63", "ads": "ads", "inovance": "inovance", "demo": "chy"}
+_NAMESPACE = {"chy": 1, "chy_painel": 1, "em63": 6, "ads": 1, "inovance": 1, "demo": 1}
 _SECRETS = ("vnc_view_password", "vnc_control_password")
 _NULLABLE = ("namespace", "vnc_enabled", "client_id")  # None = padrão do tipo
 # Campos que mudam a conexão com a máquina: só eles exigem reabrir a máquina aberta.
