@@ -51,7 +51,8 @@ class Table:
         self.kind, self.title, self.columns, self.rows = kind, title or KINDS[kind], columns, rows
 
 
-def build(kind: str, storage, store, machine, start: float, end: float, pieces_per_hour) -> Table:
+def build(kind: str, storage, store, machine, start: float, end: float, pieces_per_hour,
+          client_name: str = "") -> Table:
     now = time.time()
     if kind == "producao":
         rows = [[_dt(b), int(v)] for b, v in pieces_per_hour(storage, start, 3600)]
@@ -126,7 +127,7 @@ def build(kind: str, storage, store, machine, start: float, end: float, pieces_p
     if kind == "resumo":
         r = oee_calc.compute(storage, store, machine.id, start, end, now)
         rows = [
-            ["Máquina", machine.name], ["Cliente", machine.client], ["Período", f"{_dt(start)} a {_dt(end)}"],
+            ["Máquina", machine.name], ["Cliente", client_name or "—"], ["Período", f"{_dt(start)} a {_dt(end)}"],
             ["Gerado em", _dt(now)], ["Peças", r["pieces"]], ["Ciclos", r["cycles"]], ["Refugo", r["bad"]],
             ["OEE (%)", _pct(r["oee"])], ["Disponibilidade (%)", _pct(r["availability"])],
             ["Desempenho (%)", _pct(r["performance"])], ["Qualidade (%)", _pct(r["quality"])],

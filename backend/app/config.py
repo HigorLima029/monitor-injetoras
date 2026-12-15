@@ -42,7 +42,11 @@ def _path(raw: str) -> str:
 class Settings:
     opcua_url: str = os.getenv("OPCUA_URL", "opc.tcp://10.202.148.102:4840")
     machine_name: str = os.getenv("MACHINE_NAME", "Injetora Chen Hsong (bancada)")
-    poll_seconds: float = float(os.getenv("POLL_SECONDS", "5"))
+    # leitura rápida enquanto alguém olha a máquina (dados ou tela)
+    poll_seconds: float = float(os.getenv("POLL_SECONDS", "2"))
+    # leitura sem ninguém olhando (economiza o 4G) e quanto tempo depois do último sair volta a ela
+    idle_poll_seconds: float = float(os.getenv("IDLE_POLL_SECONDS", "10"))
+    viewer_linger_seconds: float = float(os.getenv("VIEWER_LINGER_SECONDS", "60"))
     full_poll_seconds: float = float(os.getenv("FULL_POLL_SECONDS", "60"))
     simulate: bool = _bool("SIMULATE", False)
     db_path: str = _path(os.getenv("DB_PATH", "data/monitor.db"))
@@ -61,10 +65,6 @@ class Settings:
     vnc_control_password: str = os.getenv("VNC_CONTROL_PASSWORD", "")
     # segundos sem mexer ate o operador perder o controle
     vnc_control_timeout: float = float(os.getenv("VNC_CONTROL_TIMEOUT", "300"))
-    # porta VNC comum do hub, para o Espelho IHM ou outro cliente VNC (0 = desligada)
-    vnc_tcp_port: int = int(os.getenv("VNC_TCP_PORT", "5901"))
-    vnc_tcp_bind: str = os.getenv("VNC_TCP_BIND", "0.0.0.0")
-    vnc_audit_path: str | None = _path(os.getenv("VNC_AUDIT_PATH", "data/vnc_audit.log"))
     # Cadastro de maquinas (SQLite) e historico/cache de tags por maquina
     config_db_path: str = _path(os.getenv("CONFIG_DB_PATH", "data/monitor_config.db"))
     machines_dir: str = _path(os.getenv("MACHINES_DIR", "data/machines"))
@@ -76,14 +76,24 @@ class Settings:
     # Tela ao vivo da Beckhoff: CERHOST.exe rodando no Wine numa tela virtual (Xvfb :N).
     # Vazio = tela da Beckhoff desligada (com aviso); os dados ADS seguem normais.
     cerhost_exe: str = _path(os.getenv("CERHOST_EXE", "")) if os.getenv("CERHOST_EXE", "").strip() else ""
+    # primeira tela virtual; cada ponte viva usa a menor livre a partir dela (:99, :100, ...)
     cerhost_display: int = int(os.getenv("CERHOST_DISPLAY", "99"))
+    # telas da Beckhoff abertas ao mesmo tempo (cada uma é um Wine + Xvfb + x11vnc)
+    cerhost_max_screens: int = int(os.getenv("CERHOST_MAX_SCREENS", "2"))
+    # tela ao vivo sem ninguém por esse tempo fecha (Beckhoff: ponte encerrada, tela liberada)
+    screen_idle_seconds: float = float(os.getenv("SCREEN_IDLE_SECONDS", "120"))
     # Prefixo Wine DEDICADO ao CERHost (opcional). Com ele, ao parar a ponte roda `wineserver -k`
     # só nesse prefixo. Vazio = usa o prefixo herdado e nunca roda `wineserver -k`
     # (mataria outros programas Wine do mesmo usuário).
     cerhost_wineprefix: str = (_path(os.getenv("CERHOST_WINEPREFIX", ""))
                                if os.getenv("CERHOST_WINEPREFIX", "").strip() else "")
-    # pids dos processos da ponte: a proxima subida encerra as sobras de um Monitor que caiu feio
+    # pids dos processos da ponte: a proxima subida encerra as sobras de um Monitor que caiu feio.
+    # Vale a pasta: cada tela virtual tem o seu arquivo (data/cerhost_99.pids, ...)
     cerhost_pidfile: str = _path(os.getenv("CERHOST_PIDFILE", "data/cerhost.pids"))
+    # Login: cookie de sessão só por HTTPS (desligar só em teste local sem HTTPS)
+    cookie_secure: bool = _bool("COOKIE_SECURE", True)
+    session_idle_hours: float = float(os.getenv("SESSION_IDLE_HOURS", "8"))
+    session_max_hours: float = float(os.getenv("SESSION_MAX_HOURS", "24"))
     # Auvo (tarefas dos técnicos). Vazio = integração desligada.
     # Senhora Chen (assistente, teste): API compatível com a da OpenAI. openai, groq, openrouter ou
     # gemini; uma lista ("openai,groq") vira ordem de tentativa (o segundo é reserva do primeiro).
@@ -98,6 +108,9 @@ class Settings:
     # Vazio = só a voz do navegador.
     ia_tts: str = os.getenv("IA_TTS", "edge,openai").strip().lower()
     ia_tts_voice: str = os.getenv("IA_TTS_VOICE", "pt-BR-FranciscaNeural").strip()
+    # Perguntas por dia que cada usuário CLIENTE pode fazer à Senhora Chen (0 = sem limite).
+    # A equipe (conta mãe e técnico) não tem limite.
+    ia_limite_dia_cliente: int = int(os.getenv("IA_LIMITE_DIA_CLIENTE", "0") or 0)
     # Manuais e catálogos Chen Hsong em .txt/.md para a Senhora Chen (fora do git: repositório público).
     conhecimento_dir: str = _path(os.getenv("CONHECIMENTO_DIR", "data/conhecimento"))
     # Manuais e vídeos de cada painel (CHY, B&R...). Na hospedagem: um disco que não some no deploy.

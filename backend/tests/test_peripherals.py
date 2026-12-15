@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 import time
 
 import pytest
@@ -6,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.machines import Machine, MachineStore
-from app.manager import MachineManager
+from app.manager import Fleet
 from app.peripherals import (SHINI, Peripheral, PeripheralWatcher, ShiniSource, shini_events,
                              shini_state)
 from app.storage import Storage
@@ -168,23 +169,24 @@ def test_namespace_errado_da_erro_claro():
 
 # ---- API ------------------------------------------------------------------
 @pytest.fixture
-def api(tmp_path):
+def api(tmp_path, monkeypatch, accounts, client_as):
+    """Conta mãe logada. A máquina A é do cliente ABC; a B, do XYZ."""
     store = MachineStore(str(tmp_path / "m.db"))
-    a = store.add(Machine(None, "A", "demo", "127.0.0.1")).id
-    b = store.add(Machine(None, "B", "demo", "127.0.0.2")).id
-    store.set_active(a)
+    abc = accounts.add_client("ABC").id
+    xyz = accounts.add_client("XYZ").id
+    a = store.add(Machine(None, "A", "demo", "127.0.0.1", client_id=abc)).id
+    b = store.add(Machine(None, "B", "demo", "127.0.0.2", client_id=xyz)).id
     sources = {}
 
     def factory(p):
         sources[p.id] = FakeSource()
         return sources[p.id]
 
-    main.app.state.manager = MachineManager(store, _settings(tmp_path), peripheral_source_factory=factory)
-    try:
-        with TestClient(main.app) as client:
-            yield client, store, a, b, sources
-    finally:
-        del main.app.state.manager
+    monkeypatch.setattr(main.app.state, "fleet", Fleet(store, _settings(tmp_path), peripheral_source_factory=factory),
+                        raising=False)
+    client = client_as("mae")
+    client.extra = SimpleNamespace(client_as=client_as, abc=abc, xyz=xyz)
+    yield client, store, a, b, sources
 
 
 def _wait(cond, timeout=3.0):
@@ -194,6 +196,10 @@ def _wait(cond, timeout=3.0):
             return True
         time.sleep(0.02)
     return False
+
+
+def _live(client, mid):
+    return client.get(f"/api/machines/{mid}/peripherals/live").json()["peripherals"]
 
 
 def test_api_de_perifericos(api):
@@ -208,31 +214,54 @@ def test_api_de_perifericos(api):
     assert client.post(f"/api/machines/{a}/peripherals", json={"name": "x", "host": "1.1.1.1", "kind": "robô"}).status_code == 422
     assert client.post("/api/machines/999/peripherals", json={"name": "x", "host": "1.1.1.1"}).status_code == 404
 
-    # a máquina aberta passa a ler o periférico na hora, sem reabrir
-    assert _wait(lambda: client.get("/api/peripherals/live").json()["peripherals"][0]["state"] == "standby")
-    live = client.get("/api/peripherals/live").json()["peripherals"][0]
+    # a máquina passa a ler o periférico na hora, sem reabrir
+    assert _wait(lambda: _live(client, a)[0]["state"] == "standby")
+    live = _live(client, a)[0]
     assert live["name"] == "Shini" and live["online"] is True and live["acao"]["Standby"] is True
     assert {x["key"] for x in live["params"]} >= {"TempoSuccao", "TotalAlarmesFalta"}
 
     sources[p["id"]].values["Acao.AlarmeFaltaMaterial"] = True
-    assert _wait(lambda: client.get("/api/peripherals/live").json()["peripherals"][0]["state"] == "alarme")
-    ev = client.get("/api/peripherals/events").json()["events"]
+    assert _wait(lambda: _live(client, a)[0]["state"] == "alarme")
+    ev = client.get(f"/api/machines/{a}/peripherals/events").json()["events"]
     assert ev[0]["kind"] == "falta_material" and ev[0]["ended"] is None
 
-    listing = client.get("/api/machines").json()["machines"]
-    assert [x["name"] for m in listing if m["id"] == a for x in m["peripherals"]] == ["Shini"]
+    assert [x["name"] for x in client.get(f"/api/machines/{a}/peripherals").json()["peripherals"]] == ["Shini"]
 
     r = client.put(f"/api/peripherals/{p['id']}", json={"enabled": False})
     assert r.status_code == 200 and r.json()["enabled"] is False
-    assert client.get("/api/peripherals/live").json()["peripherals"][0]["state"] == "desativado"
+    assert _live(client, a)[0]["state"] == "desativado"
 
-    # periférico de outra máquina não aparece na máquina aberta
+    # periférico de outra máquina não aparece nesta
     client.post(f"/api/machines/{b}/peripherals", json={"name": "Shini B", "host": "10.0.0.2"})
-    assert [x["name"] for x in client.get("/api/peripherals/live").json()["peripherals"]] == ["Shini"]
+    assert [x["name"] for x in _live(client, a)] == ["Shini"]
 
     assert client.delete(f"/api/peripherals/{p['id']}").status_code == 204
     assert client.delete(f"/api/peripherals/{p['id']}").status_code == 404
-    assert client.get("/api/peripherals/live").json()["peripherals"] == []
+    assert _live(client, a) == []
+
+
+def test_cliente_ve_o_estado_sem_dados_de_conexao(api, accounts):
+    client, store, a, b, sources = api
+    p = client.post(f"/api/machines/{a}/peripherals", json={"name": "Shini", "host": "10.210.0.71", "notes": "senha no caderno"}).json()
+    cli = client.extra.client_as("cliente", client.extra.abc)
+    assert _wait(lambda: _live(cli, a) and _live(cli, a)[0]["state"] == "standby")
+    live = _live(cli, a)[0]
+    assert not {"host", "port", "url", "last_error", "notes"} & set(live)
+    assert "10.210.0.71" not in str(live)
+    assert cli.get(f"/api/machines/{a}/peripherals/events").status_code == 200
+    # cadastro (tem IP e porta): não
+    assert cli.get(f"/api/machines/{a}/peripherals").status_code == 403
+    assert cli.post(f"/api/machines/{a}/peripherals", json={"name": "x", "host": "1.1.1.1"}).status_code == 403
+    assert cli.put(f"/api/peripherals/{p['id']}", json={"enabled": False}).status_code == 403
+    assert cli.delete(f"/api/peripherals/{p['id']}").status_code == 403
+    # máquina de outro cliente: não existe para ele
+    assert cli.get(f"/api/machines/{b}/peripherals/live").status_code == 404
+    # técnico vê o cadastro, mas só a conta mãe muda (igual ao cadastro da máquina)
+    tec = client.extra.client_as("tecnico")
+    assert tec.get(f"/api/machines/{a}/peripherals").status_code == 200
+    assert tec.put(f"/api/peripherals/{p['id']}", json={"enabled": False}).status_code == 403
+    rows = [r for r in accounts.audit() if r["action"] == "cadastro" and r["machine_id"] == a]
+    assert any("periférico Shini" in r["detail"] for r in rows)
 
 
 def test_shini_simulado_ciclo_e_alarmes():
@@ -264,7 +293,7 @@ def test_maquina_demo_usa_shini_simulado(tmp_path):
     import asyncio
     from types import SimpleNamespace
     from app.machines import Machine, MachineStore
-    from app.manager import MachineManager
+    from app.manager import Fleet
     from app.peripherals import SHINI, DemoShiniSource, Peripheral
 
     async def run():
@@ -272,20 +301,21 @@ def test_maquina_demo_usa_shini_simulado(tmp_path):
         m = store.add(Machine(None, "Demo", "demo", "127.0.0.1"))
         store.add_peripheral(Peripheral(None, m.id, SHINI, "Shini", "10.86.20.253", 4841))
         settings = SimpleNamespace(machines_dir=str(tmp_path / "machines"), poll_seconds=0.05,
-                                   full_poll_seconds=0.2, retention_days=7, vnc_tcp_port=0,
-                                   vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300, vnc_audit_path=None,
+                                   full_poll_seconds=0.2, retention_days=7, vnc_control_timeout=300,
                                    ads_local_net_id="")
-        mgr = MachineManager(store, settings)
-        await mgr.activate(m.id)
+        fleet = Fleet(store, settings)
+        await fleet.start()
         try:
             for _ in range(60):
-                live = mgr.peripherals_live()
+                live = fleet.peripherals_live(m.id)
                 if live and live[0].get("connected"):
                     break
                 await asyncio.sleep(0.05)
-            (w,) = mgr.peripherals.values()
+            (w,) = fleet.runtime(m.id).peripherals.values()
             assert isinstance(w.source, DemoShiniSource)
-            assert mgr.peripherals_live()[0]["connected"] is True
+            assert fleet.peripherals_live(m.id)[0]["connected"] is True
         finally:
-            await mgr.stop()
+            await fleet.stop()
+        store.close()
+
     asyncio.run(run())

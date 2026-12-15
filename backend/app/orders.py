@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 ORDER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    code TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL,
     product TEXT NOT NULL DEFAULT '',
     planned INTEGER NOT NULL,
     machine_id INTEGER NOT NULL,
@@ -99,11 +99,38 @@ class OrderMixin:
         r = self._order_rows("WHERE machine_id=? AND status IN ('andamento','pausada')", (machine_id,))
         return r[0] if r else None
 
+    def _migrate_orders(self) -> None:
+        """Banco antigo (número da ordem único no Monitor inteiro): refaz a tabela sem essa
+        trava; o número passa a ser único dentro de cada cliente (checado em _check_refs)."""
+        with self._lock, self._conn:
+            ddl = self._conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'").fetchone()[0]
+            if "UNIQUE" not in ddl.upper():
+                return
+            cols = ", ".join(_COLS)
+            self._conn.execute("ALTER TABLE orders RENAME TO orders_old")
+            self._conn.execute("DROP INDEX IF EXISTS ix_orders_machine")
+            self._conn.executescript(ORDER_SCHEMA)
+            self._conn.execute(f"INSERT INTO orders({cols}) SELECT {cols} FROM orders_old")
+            self._conn.execute("DROP TABLE orders_old")
+
     def _check_refs(self, o: Order) -> None:
-        if self.get(o.machine_id) is None:
+        machine = self.get(o.machine_id)
+        if machine is None:
             raise ValueError("máquina não encontrada")
-        if o.mold_id is not None and self.get_mold(o.mold_id) is None:
-            raise ValueError("molde não encontrado")
+        if o.mold_id is not None:
+            mold = self.get_mold(o.mold_id)
+            if mold is None:
+                raise ValueError("molde não encontrado")
+            if mold.client_id != machine.client_id:
+                raise ValueError("o molde é de outro cliente: escolha um molde do cliente desta máquina")
+        # número da ordem: único entre as ordens das máquinas do mesmo cliente
+        with self._lock:
+            dup = self._conn.execute(
+                "SELECT 1 FROM orders o JOIN machines m ON m.id = o.machine_id "
+                "WHERE o.code = ? AND IFNULL(m.client_id, 0) = ? AND o.id IS NOT ?",
+                (o.code, machine.client_id or 0, o.id)).fetchone()
+        if dup:
+            raise ValueError(f"já existe uma ordem com o número {o.code}")
 
     def add_order(self, o: Order, now: float | None = None) -> Order:
         o = _validate(o)

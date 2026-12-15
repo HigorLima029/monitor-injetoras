@@ -512,8 +512,8 @@ function MoniScreen({ shots }: { shots: Shot[] }) {
   )
 }
 
-function AlarmScreen() {
-  const alarms = usePoll<Alarms>('/api/alarms?hours=24', 5000).data
+function AlarmScreen({ api }: { api: (path: string) => string }) {
+  const alarms = usePoll<Alarms>(api('/alarms?hours=24'), 5000).data
   const fmtTime = (ts: number) => new Date(ts * 1000).toLocaleString('pt-BR')
   return (
     <>
@@ -624,13 +624,13 @@ function Header({ screen, alarmText, online }: { screen: Screen; alarmText: stri
   )
 }
 
-export function EstoPanel({ status }: { status: Status | null }) {
+export function EstoPanel({ status, api }: { status: Status | null; api: (path: string) => string }) {
   const [screenId, setScreenId] = useState('princ')
   const screen = SCREENS.find((s) => s.id === screenId) ?? SCREENS[0]
   const [values, setValues] = useState<Values>({})
   const [shots, setShots] = useState<Shot[]>([])
   const lastCount = useRef<number | null>(null)
-  const alarms = usePoll<Alarms>('/api/alarms?hours=1', 10000).data
+  const alarms = usePoll<Alarms>(api('/alarms?hours=1'), 10000).data
   const alarmText = alarms?.active[0]?.label ?? null
   const tagParam = useMemo(() => [...new Set([...HEADER_NAMES, ...screen.names])].map(ino).join(','), [screen])
 
@@ -638,7 +638,7 @@ export function EstoPanel({ status }: { status: Status | null }) {
     let alive = true
     const load = async () => {
       try {
-        const r = await getJson<{ values: Values }>(`/api/values?tags=${encodeURIComponent(tagParam)}`)
+        const r = await getJson<{ values: Values }>(api(`/values?tags=${encodeURIComponent(tagParam)}`))
         if (!alive) return
         setValues((prev) => ({ ...prev, ...r.values }))
         // Um ciclo novo (contador mudou) vira uma linha do Monitor de produção.
@@ -657,11 +657,11 @@ export function EstoPanel({ status }: { status: Status | null }) {
     load()
     const id = window.setInterval(load, 3000)
     return () => { alive = false; window.clearInterval(id) }
-  }, [tagParam])
+  }, [tagParam, api])
 
   const bodies: Record<string, ReactNode> = {
     princ: <PrincScreen />, fech: <FechScreen />, extr: <ExtrScreen />, mch: <MchScreen />, injec: <InjecScreen />,
-    temp: <TempScreen />, rap: <RapScreen />, moni: <MoniScreen shots={shots} />, alarm: <AlarmScreen />,
+    temp: <TempScreen />, rap: <RapScreen />, moni: <MoniScreen shots={shots} />, alarm: <AlarmScreen api={api} />,
   }
 
   return (

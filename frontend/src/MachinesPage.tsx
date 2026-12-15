@@ -1,8 +1,9 @@
 import { AlertTriangle, Boxes, Check, History, Pencil, Plug, Plus, Trash2, Wifi, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { activateMachine, ApiError, deleteMachine, deletePeripheral, getJson, mountMold, saveMachine, savePeripheral, testMachine, usePoll } from './api'
-import type { Machine, MachineInput, MachineKind, MachineList, Mold, MoldMount, Peripheral } from './api'
+import { ApiError, deleteMachine, deletePeripheral, getJson, mountMold, saveMachine, savePeripheral, testMachine, usePoll } from './api'
+import type { ClientRow, Machine, MachineInput, MachineKind, MachineList, MachineState, Mold, MoldMount, Peripheral } from './api'
 import { dateTime } from './format'
+import { isStaff, type Me } from './auth'
 import { MachineArt } from './MachineArt'
 
 const KIND_LABEL: Record<MachineKind, string> = {
@@ -17,7 +18,8 @@ const KIND_LABEL: Record<MachineKind, string> = {
 const isOpc = (k: MachineKind) => k === 'chy' || k === 'em63' || k === 'inovance'
 
 interface Draft {
-  client: string
+  /** id do cliente; '' = em preparação (sem cliente) */
+  client_id: string
   name: string
   kind: MachineKind
   host: string
@@ -32,23 +34,20 @@ interface Draft {
   clear_view: boolean
   clear_control: boolean
   notes: string
-  stop_min: string
-  shifts: string
 }
 
 const EMPTY: Draft = {
-  client: 'Chen Hsong', name: '', kind: 'chy', host: '', opcua_port: '4840', namespace: '',
+  client_id: '', name: '', kind: 'chy', host: '', opcua_port: '4840', namespace: '',
   ams_net_id: '', ads_port: '801', vnc_enabled: false, vnc_port: '5900',
-  vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: '', stop_min: '2', shifts: '',
+  vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: '',
 }
 
 function draftOf(m: Machine): Draft {
   return {
-    client: m.client, name: m.name, kind: m.kind, host: m.host, opcua_port: String(m.opcua_port),
-    namespace: m.namespace === null ? '' : String(m.namespace), ams_net_id: m.ams_net_id,
-    ads_port: String(m.ads_port), vnc_enabled: m.vnc_enabled, vnc_port: String(m.vnc_port),
-    vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: m.notes,
-    stop_min: String(+(m.stop_min_seconds / 60).toFixed(1)), shifts: m.shifts ?? '',
+    client_id: m.client_id == null ? '' : String(m.client_id), name: m.name, kind: m.kind, host: m.host ?? '', opcua_port: String(m.opcua_port ?? 4840),
+    namespace: m.namespace == null ? '' : String(m.namespace), ams_net_id: m.ams_net_id ?? '',
+    ads_port: String(m.ads_port ?? 801), vnc_enabled: m.vnc_enabled ?? false, vnc_port: String(m.vnc_port ?? 5900),
+    vnc_view_password: '', vnc_control_password: '', clear_view: false, clear_control: false, notes: m.notes ?? '',
   }
 }
 
@@ -70,7 +69,6 @@ function retargets(d: Draft, orig: Draft | null): boolean {
 function validate(d: Draft): Partial<Record<keyof Draft, string>> {
   const e: Partial<Record<keyof Draft, string>> = {}
   if (!d.name.trim()) e.name = 'Dê um nome para a máquina.'
-  if (!d.client.trim()) e.client = 'Informe o cliente.'
   if (!d.host.trim()) e.host = 'Informe o IP ou o nome da máquina na rede.'
   const opc = isOpc(d.kind)
   if (opc && !isPort(d.opcua_port)) e.opcua_port = 'Use um número de 1 a 65535.'
@@ -82,10 +80,6 @@ function validate(d: Draft): Partial<Record<keyof Draft, string>> {
     if (d.vnc_control_password.length > 8) e.vnc_control_password = 'Use até 8 caracteres.'
   }
   if (opc && d.vnc_enabled && !isPort(d.vnc_port)) e.vnc_port = 'Use um número de 1 a 65535.'
-  const min = Number(d.stop_min.replace(',', '.'))
-  if (!(min >= 0.5 && min <= 1440)) e.stop_min = 'Use de 0,5 a 1440 minutos.'
-  const badShift = d.shifts.split(/[,;]/).map((x) => x.trim()).filter(Boolean).find((x) => !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(x))
-  if (badShift) e.shifts = `Turno "${badShift}" inválido: use HH:MM-HH:MM separados por vírgula.`
   return e
 }
 
@@ -97,11 +91,11 @@ function toInput(d: Draft, orig: Draft | null): MachineInput {
   const kindChanged = !!orig && orig.kind !== d.kind
   const changed = (k: keyof Draft) => !orig || kindChanged || orig[k] !== d[k]
   const body: MachineInput = {}
-  const base = (['client', 'name', 'kind', 'host', 'notes'] as const)
+  const base = (['name', 'kind', 'host', 'notes'] as const)
   for (const k of base) if (!orig || orig[k] !== d[k]) body[k] = d[k].trim() as never
-  if (!orig || orig.shifts !== d.shifts) body.shifts = d.shifts.trim()
-  if (!orig || orig.stop_min !== d.stop_min) body.stop_min_seconds = Math.round(Number(d.stop_min.replace(',', '.')) * 60)
-  if (isOpc(d.kind)) {
+  // vínculo com o cliente; vazio = em preparação (o cliente ainda não vê a máquina)
+  if (!orig || orig.client_id !== d.client_id) body.client_id = d.client_id ? +d.client_id : null
+  if (d.kind === 'chy' || d.kind === 'em63') {
     if (changed('opcua_port')) body.opcua_port = +d.opcua_port
     if (changed('namespace')) body.namespace = d.namespace.trim() ? +d.namespace : null
     if (changed('vnc_enabled')) body.vnc_enabled = d.vnc_enabled
@@ -144,27 +138,41 @@ function Presence({ m, probe }: { m: Machine; probe?: Probe }) {
   return <span className={`presence ${cls}`}><i aria-hidden="true" />{text}</span>
 }
 
-export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; onChanged?: () => void }) {
-  const { data, error, reload } = usePoll<MachineList>('/api/machines', 10000)
+const STATE_TEXT: Record<MachineState, string> = {
+  produzindo: 'Produzindo', parada: 'Parada', alarme: 'Em alarme', offline: 'Sem conexão',
+}
+const EM_PREPARACAO = 'Em preparação'
+
+export function MachinesPage({ me }: { me: Me }) {
+  const staff = isStaff(me)
+  const mae = me.role === 'mae'  // só a conta mãe cadastra, edita e apaga
+  // conta mãe e técnico filtram por cliente ("0" = em preparação); o cliente vê só as dele
+  const [clientFilter, setClientFilter] = useState('')
+  const [onlyAlarm, setOnlyAlarm] = useState(false)
+  const url = staff && clientFilter !== '' ? `/api/machines?client_id=${clientFilter}` : '/api/machines'
+  const { data, error, reload } = usePoll<MachineList>(url, 10000)
+  const clientsList = usePoll<ClientRow[]>(staff ? '/api/clients' : null, 60000).data
   const [editing, setEditing] = useState<Machine | 'new' | null>(null)
   const [probes, setProbes] = useState<Record<number, Probe>>({})
-  const [pending, setPending] = useState<number | null>(null)
   const [confirmDel, setConfirmDel] = useState<number | null>(null)
   const [notice, setNotice] = useState<string[]>([])
 
+  const shown = useMemo(
+    () => (data?.machines ?? []).filter((m) => !onlyAlarm || (m.status?.active_alarms ?? 0) > 0 || m.status?.state === 'alarme'),
+    [data, onlyAlarm])
   const groups = useMemo(() => {
     const map = new Map<string, Machine[]>()
-    for (const m of data?.machines ?? []) map.set(m.client, [...(map.get(m.client) ?? []), m])
-    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b, 'pt-BR'))
-  }, [data])
-  const clients = groups.map(([c]) => c)
-  const refresh = () => { reload(); onChanged?.() }
+    for (const m of shown) {
+      const key = m.client_id === null ? EM_PREPARACAO : (m.client_name || 'Cliente')
+      map.set(key, [...(map.get(key) ?? []), m])
+    }
+    // em preparação por último
+    return [...map.entries()].sort(([a], [b]) =>
+      a === EM_PREPARACAO ? 1 : b === EM_PREPARACAO ? -1 : a.localeCompare(b, 'pt-BR'))
+  }, [shown])
+  const refresh = () => { reload() }
   const fail = (e: unknown) => setNotice(e instanceof ApiError ? e.messages : [e instanceof Error ? e.message : String(e)])
 
-  const open = async (m: Machine) => {
-    setPending(m.id); setNotice([])
-    try { await activateMachine(m.id); reload(); onOpened() } catch (e) { fail(e) } finally { setPending(null) }
-  }
   const test = async (m: Machine) => {
     setProbes((p) => ({ ...p, [m.id]: { busy: true } }))
     try {
@@ -185,11 +193,29 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
       <div className="page-head">
         <div>
           <h2>Máquinas</h2>
-          <p>Cadastre as injetoras e escolha qual o monitor acompanha. O monitor só lê os dados; nada é enviado à máquina.</p>
+          <p>{staff
+            ? 'Máquinas de todos os clientes e as em preparação. O Monitor só lê os dados; nada é enviado à máquina.'
+            : `Máquinas de ${me.client_name || 'sua empresa'}. O Monitor só lê os dados; nada é enviado à máquina.`}</p>
         </div>
         <span className="spacer" />
-        <button className="btn primary" onClick={() => { setEditing('new'); setNotice([]) }}><Plus size={16} aria-hidden="true" />Nova máquina</button>
+        {mae && (
+          <button className="btn primary" onClick={() => { setEditing('new'); setNotice([]) }}><Plus size={16} aria-hidden="true" />Nova máquina</button>
+        )}
       </div>
+
+      {staff && (
+        <div className="filters" role="search" aria-label="Filtrar máquinas">
+          <label className="field">
+            <span>Cliente</span>
+            <select value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+              <option value="">Todos</option>
+              {(clientsList ?? []).map((c) => <option key={c.id} value={String(c.id)}>{c.name}{c.active ? '' : ' (desativado)'}</option>)}
+              <option value="0">{EM_PREPARACAO}</option>
+            </select>
+          </label>
+          <label className="check"><input type="checkbox" checked={onlyAlarm} onChange={(e) => setOnlyAlarm(e.target.checked)} />Só com alarme</label>
+        </div>
+      )}
 
       {error && !data && <div className="banner error" role="alert"><AlertTriangle size={18} aria-hidden="true" /><p>Não consegui carregar a lista de máquinas. {error}</p></div>}
       {notice.length > 0 && (
@@ -202,48 +228,60 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
       <div className={`machines-layout${editing ? ' with-form' : ''}`}>
         <div className="stack">
           {data && data.machines.length === 0 && (
-            <div className="panel"><p className="muted" style={{ margin: 0 }}>Nenhuma máquina cadastrada ainda. Use <b>Nova máquina</b> para começar; o tipo <b>Simulada</b> serve para experimentar.</p></div>
+            <div className="panel"><p className="muted" style={{ margin: 0 }}>
+              {!staff ? 'Nenhuma máquina liberada para você ainda. Fale com a Chen Hsong.'
+                : clientFilter !== '' ? 'Nenhuma máquina neste filtro.'
+                : mae ? <>Nenhuma máquina cadastrada ainda. Use <b>Nova máquina</b> para começar; o tipo <b>Simulada</b> serve para experimentar.</>
+                : 'Nenhuma máquina cadastrada ainda.'}
+            </p></div>
+          )}
+          {data && data.machines.length > 0 && shown.length === 0 && (
+            <div className="panel"><p className="muted" style={{ margin: 0 }}>Nenhuma máquina em alarme agora.</p></div>
           )}
           {!data && !error && <p className="muted">Carregando…</p>}
           {groups.map(([client, list]) => (
-            <section key={client} className="panel" aria-label={`Cliente ${client}`}>
+            <section key={client} className="panel" aria-label={client === EM_PREPARACAO ? EM_PREPARACAO : `Cliente ${client}`}>
               <div className="panel-head"><h3>{client}</h3><span className="note">{list.length === 1 ? '1 máquina' : `${list.length} máquinas`}</span></div>
               <ul className="machine-list">
                 {list.map((m) => {
-                  const active = data?.active_id === m.id
+                  const st = m.status?.state ?? null
+                  const alarms = m.status?.active_alarms ?? 0
                   return (
-                    <li key={m.id} className={active ? 'machine-row active' : 'machine-row'}>
-                      <MachineArt m={m} onChanged={reload} />
+                    <li key={m.id} className="machine-row">
+                      <MachineArt m={m} onChanged={reload} canEdit={mae} />
                       <div className="machine-main">
                         <div className="machine-title">
                           <strong>{m.name}</strong>
-                          {active && <span className="chip">Aberta</span>}
+                          {st && <span className={`state-text ${st}`}>{STATE_TEXT[st]}</span>}
+                          {alarms > 0 && <span className="alarm-chip">{alarms === 1 ? '1 alarme' : `${alarms} alarmes`}</span>}
+                          {m.vnc_sem_senha && (
+                            <span className="warn-chip" title="A tela ao vivo deste painel não tem senha VNC. Coloque a senha na visita de instalação.">
+                              <AlertTriangle size={12} aria-hidden="true" />Painel sem senha VNC
+                            </span>
+                          )}
                         </div>
                         <div className="machine-sub">
                           <span>{KIND_LABEL[m.kind]}</span>
-                          <span className="num">{m.host}</span>
+                          {m.host && <span className="num">{m.host}</span>}
                           <Presence m={m} probe={probes[m.id]} />
                         </div>
-                        <MoldControl m={m} onChanged={reload} onError={fail} />
-                        <PeripheralControl m={m} onChanged={reload} onError={fail} />
+                        <MoldControl m={m} staff={staff} onChanged={reload} onError={fail} />
+                        {mae && <PeripheralControl m={m} onError={fail} />}
                       </div>
                       <div className="machine-actions">
-                        <button className="btn primary" disabled={active || pending === m.id} onClick={() => open(m)}>
-                          {pending === m.id ? 'Abrindo…' : 'Abrir'}
-                        </button>
-                        <button className="btn" onClick={() => { setEditing(m); setNotice([]) }}><Pencil size={14} aria-hidden="true" />Editar</button>
-                        <button className="btn" disabled={probes[m.id]?.busy} onClick={() => test(m)}><Wifi size={14} aria-hidden="true" />Testar conexão</button>
-                        {confirmDel === m.id ? (
-                          <span className="confirm">
-                            <button className="btn danger" onClick={() => remove(m)}>Apagar “{m.name}”</button>
-                            <button className="btn" onClick={() => setConfirmDel(null)}>Cancelar</button>
-                          </span>
-                        ) : (
-                          <button className="btn" disabled={active} onClick={() => setConfirmDel(m.id)}
-                            title={active ? 'Abra outra máquina antes de apagar esta.' : undefined}>
-                            <Trash2 size={14} aria-hidden="true" />Apagar
-                          </button>
-                        )}
+                        <a className="btn primary" href={`#/m/${m.id}/geral`}>Abrir</a>
+                        {mae && <button className="btn" onClick={() => { setEditing(m); setNotice([]) }}><Pencil size={14} aria-hidden="true" />Editar</button>}
+                        {staff && <button className="btn" disabled={probes[m.id]?.busy} onClick={() => test(m)}><Wifi size={14} aria-hidden="true" />Testar conexão</button>}
+                        {mae && <>
+                          {confirmDel === m.id ? (
+                            <span className="confirm">
+                              <button className="btn danger" onClick={() => remove(m)}>Apagar “{m.name}”</button>
+                              <button className="btn" onClick={() => setConfirmDel(null)}>Cancelar</button>
+                            </span>
+                          ) : (
+                            <button className="btn" onClick={() => setConfirmDel(m.id)}><Trash2 size={14} aria-hidden="true" />Apagar</button>
+                          )}
+                        </>}
                       </div>
                     </li>
                   )
@@ -253,11 +291,11 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
           ))}
         </div>
 
-        {editing && (
+        {editing && mae && (
           <MachineForm
             key={editing === 'new' ? 'new' : editing.id}
             machine={editing === 'new' ? null : editing}
-            clients={clients}
+            clients={clientsList ?? []}
             onClose={() => setEditing(null)}
             onSaved={() => { setEditing(null); refresh() }}
           />
@@ -268,7 +306,7 @@ export function MachinesPage({ onOpened, onChanged }: { onOpened: () => void; on
 }
 
 function MachineForm({ machine, clients, onClose, onSaved }: {
-  machine: Machine | null; clients: string[]; onClose: () => void; onSaved: () => void
+  machine: Machine | null; clients: ClientRow[]; onClose: () => void; onSaved: () => void
 }) {
   const orig = useMemo(() => (machine ? draftOf(machine) : null), [machine])
   const [d, setD] = useState<Draft>(orig ?? { ...EMPTY, vnc_enabled: vncDefault(EMPTY.kind) })
@@ -333,8 +371,16 @@ function MachineForm({ machine, clients, onClose, onSaved }: {
       )}
 
       <div className="form-grid">
-        {text('client', 'Cliente', { list: 'clientes-conhecidos' })}
-        <datalist id="clientes-conhecidos">{clients.map((c) => <option key={c} value={c} />)}</datalist>
+        <label className="field">
+          Cliente
+          <select value={d.client_id} onChange={(e) => set('client_id', e.target.value)}>
+            <option value="">{EM_PREPARACAO} (o cliente ainda não vê)</option>
+            {clients.filter((c) => c.active || String(c.id) === d.client_id).map((c) => (
+              <option key={c.id} value={String(c.id)}>{c.name}{c.active ? '' : ' (desativado)'}</option>
+            ))}
+          </select>
+          <span className="field-hint">Cadastre e teste a máquina em preparação; vincule ao cliente quando estiver pronta.</span>
+        </label>
         {text('name', 'Nome da máquina', { placeholder: 'Ex.: Injetora 03' })}
         <label className="field">
           Tipo
@@ -394,22 +440,6 @@ function MachineForm({ machine, clients, onClose, onSaved }: {
       )}
 
       <label className="field">
-        Turnos (para o OEE)
-        <input value={d.shifts} onChange={(e) => set('shifts', e.target.value)} onBlur={blur('shifts')}
-          placeholder="06:00-14:00, 14:00-22:00, 22:00-06:00" aria-invalid={err('shifts') ? true : undefined} />
-        {err('shifts') ? <span className="field-error">{err('shifts')}</span>
-          : <span className="field-hint">Em branco = o OEE é calculado pelo dia inteiro. Cada cliente tem os seus.</span>}
-      </label>
-
-      <label className="field">
-        Contar parada a partir de (minutos)
-        <input inputMode="decimal" value={d.stop_min} onChange={(e) => set('stop_min', e.target.value)}
-          onBlur={blur('stop_min')} aria-invalid={err('stop_min') ? true : undefined} />
-        {err('stop_min') ? <span className="field-error">{err('stop_min')}</span>
-          : <span className="field-hint">Paradas mais curtas que isso não entram na lista (micro-paradas).</span>}
-      </label>
-
-      <label className="field">
         Observações
         <textarea rows={2} value={d.notes} onChange={(e) => set('notes', e.target.value)} />
       </label>
@@ -422,8 +452,8 @@ function MachineForm({ machine, clients, onClose, onSaved }: {
   )
 }
 
-/** Molde montado na máquina: trocar (fica no histórico) e ver as trocas anteriores. */
-function MoldControl({ m, onChanged, onError }: { m: Machine; onChanged: () => void; onError: (e: unknown) => void }) {
+/** Molde montado na máquina: equipe e o cliente da máquina trocam. Só aparecem moldes do mesmo cliente. */
+function MoldControl({ m, staff, onChanged, onError }: { m: Machine; staff: boolean; onChanged: () => void; onError: (e: unknown) => void }) {
   const [picking, setPicking] = useState(false)
   const [molds, setMolds] = useState<Mold[] | null>(null)
   const [choice, setChoice] = useState('')
@@ -433,7 +463,7 @@ function MoldControl({ m, onChanged, onError }: { m: Machine; onChanged: () => v
 
   const startPick = async () => {
     setPicking(true); setChoice(cur?.mold_id != null ? String(cur.mold_id) : '')
-    try { setMolds((await getJson<{ molds: Mold[] }>('/api/molds')).molds) } catch (e) { onError(e); setPicking(false) }
+    try { setMolds((await getJson<{ molds: Mold[] }>(staff ? `/api/molds?client_id=${m.client_id ?? 0}` : '/api/molds')).molds) } catch (e) { onError(e); setPicking(false) }
   }
   const confirm = async () => {
     setBusy(true)
@@ -471,7 +501,7 @@ function MoldControl({ m, onChanged, onError }: { m: Machine; onChanged: () => v
             {busy ? 'Trocando…' : 'Confirmar troca'}
           </button>
           <button className="btn" onClick={() => setPicking(false)}>Cancelar</button>
-          {molds && molds.length === 0 && <span className="field-hint">Cadastre um molde na aba Moldes.</span>}
+          {molds && molds.length === 0 && <span className="field-hint">Cadastre um molde deste cliente em Moldes.</span>}
         </span>
       )}
       {history && (
@@ -492,9 +522,11 @@ function MoldControl({ m, onChanged, onError }: { m: Machine; onChanged: () => v
 
 interface PeriDraft { name: string; host: string; port: string; enabled: boolean }
 
-/** Periféricos da máquina (ex.: alimentador Shini lido pelo gateway). Só leitura: nada é enviado a eles. */
-function PeripheralControl({ m, onChanged, onError }: { m: Machine; onChanged: () => void; onError: (e: unknown) => void }) {
-  const list = m.peripherals ?? []
+/** Cadastro dos periféricos da máquina (tem IP e porta): só a conta mãe. */
+function PeripheralControl({ m, onError }: { m: Machine; onError: (e: unknown) => void }) {
+  const { data, reload } = usePoll<{ peripherals: Peripheral[] }>(`/api/machines/${m.id}/peripherals`, 60000)
+  const list = data?.peripherals ?? []
+  const onChanged = reload
   const [editing, setEditing] = useState<Peripheral | 'new' | null>(null)
   const [draft, setDraft] = useState<PeriDraft>({ name: 'Shini', host: '', port: '4841', enabled: true })
   const [busy, setBusy] = useState(false)
@@ -503,8 +535,8 @@ function PeripheralControl({ m, onChanged, onError }: { m: Machine; onChanged: (
   const start = (p: Peripheral | 'new') => {
     setEditing(p); setConfirmDel(null)
     setDraft(p === 'new'
-      ? { name: 'Shini', host: m.host, port: '4841', enabled: true }
-      : { name: p.name, host: p.host, port: String(p.port), enabled: p.enabled })
+      ? { name: 'Shini', host: m.host ?? '', port: '4841', enabled: true }
+      : { name: p.name, host: p.host ?? '', port: String(p.port ?? 4841), enabled: p.enabled })
   }
   const portOk = /^\d+$/.test(draft.port) && +draft.port >= 1 && +draft.port <= 65535
   const valid = draft.name.trim() !== '' && draft.host.trim() !== '' && portOk
@@ -528,7 +560,7 @@ function PeripheralControl({ m, onChanged, onError }: { m: Machine; onChanged: (
       {list.map((p) => (
         <span key={p.id} className="machine-sub">
           <Plug size={14} aria-hidden="true" />
-          <span><b>{p.name}</b> · {p.kind_label} · <span className="num">{p.host}:{p.port}</span>{!p.enabled && <span className="muted"> · leitura desligada</span>}</span>
+          <span><b>{p.name}</b> · {p.kind_label} · <span className="num">{p.host ?? ''}:{p.port ?? ''}</span>{!p.enabled && <span className="muted"> · leitura desligada</span>}</span>
           <button className="btn link" onClick={() => start(p)}>Editar</button>
           {confirmDel === p.id ? (
             <>

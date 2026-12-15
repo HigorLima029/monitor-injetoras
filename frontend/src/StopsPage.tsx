@@ -6,11 +6,14 @@ import { dateTime, duration } from './format'
 
 const PERIODS = [{ h: 8, label: '8 h' }, { h: 24, label: '24 h' }, { h: 24 * 7, label: '7 dias' }]
 
-/** Paradas da máquina aberta: o sistema registra sozinho; a pessoa confirma o motivo ou escreve o que houve. */
-export function StopsPage() {
+/** Paradas desta máquina: o sistema registra sozinho; equipe ou cliente confirma o motivo ou escreve o que houve.
+ * A lista de motivos é uma só para todos e só a equipe (conta mãe e técnico) muda. */
+export function StopsPage({ machineId, api, canEditReasons }: {
+  machineId: number; api: (path: string) => string; canEditReasons: boolean
+}) {
   const [hours, setHours] = useState(24)
   const [onlyOpen, setOnlyOpen] = useState(false)
-  const { data, error, reload } = usePoll<Stops>(`/api/stops?hours=${hours}`, 15000)
+  const { data, error, reload } = usePoll<Stops>(api(`/stops?hours=${hours}`), 15000)
   const reasons = usePoll<{ reasons: StopReason[] }>('/api/stop-reasons', 60000)
   const [editing, setEditing] = useState<number | null>(null)
   const [showReasons, setShowReasons] = useState(false)
@@ -67,7 +70,7 @@ export function StopsPage() {
         {data && list.length === 0 && <p className="muted" style={{ margin: 0 }}>{onlyOpen ? 'Todas as paradas do período têm motivo.' : 'Nenhuma parada registrada no período.'}</p>}
         <ul className="stop-list">
           {list.map((s) => (
-            <StopRow key={s.id} s={s} reasons={active} editing={editing === s.id}
+            <StopRow key={s.id} machineId={machineId} s={s} reasons={active} editing={editing === s.id}
               onEdit={() => setEditing(s.id)} onDone={() => { setEditing(null); reload() }} onCancel={() => setEditing(null)} />
           ))}
         </ul>
@@ -77,18 +80,25 @@ export function StopsPage() {
         <div className="panel-head">
           <h3>Motivos</h3>
           <span className="spacer" />
-          <button className="btn link" aria-expanded={showReasons} onClick={() => setShowReasons((x) => !x)}>
-            {showReasons ? 'Fechar' : 'Ver e editar a lista'}
-          </button>
+          {canEditReasons && (
+            <button className="btn link" aria-expanded={showReasons} onClick={() => setShowReasons((x) => !x)}>
+              {showReasons ? 'Fechar' : 'Ver e editar a lista'}
+            </button>
+          )}
         </div>
-        {showReasons && reasons.data && <ReasonsEditor reasons={reasons.data.reasons} onChanged={reasons.reload} />}
+        {canEditReasons
+          ? showReasons && reasons.data && <ReasonsEditor reasons={reasons.data.reasons} onChanged={reasons.reload} />
+          : <p className="muted" style={{ margin: 0 }}>
+              A lista de motivos é a mesma para todas as máquinas e quem cuida dela é a equipe Chen Hsong.
+              Se nenhum motivo servir, escolha <b>Outro</b> ou só escreva o que aconteceu.
+            </p>}
       </section>
     </div>
   )
 }
 
-function StopRow({ s, reasons, editing, onEdit, onDone, onCancel }: {
-  s: Stop; reasons: StopReason[]; editing: boolean; onEdit: () => void; onDone: () => void; onCancel: () => void
+function StopRow({ machineId, s, reasons, editing, onEdit, onDone, onCancel }: {
+  machineId: number; s: Stop; reasons: StopReason[]; editing: boolean; onEdit: () => void; onDone: () => void; onCancel: () => void
 }) {
   const [reason, setReason] = useState(s.reason ?? '')
   const [note, setNote] = useState(s.note)
@@ -100,7 +110,7 @@ function StopRow({ s, reasons, editing, onEdit, onDone, onCancel }: {
 
   const save = async () => {
     setBusy(true); setErr([])
-    try { await classifyStop(s.id, reason || null, note); onDone() }
+    try { await classifyStop(machineId, s.id, reason || null, note); onDone() }
     catch (e) { setErr(e instanceof ApiError ? e.messages : [String(e)]) } finally { setBusy(false) }
   }
 

@@ -37,6 +37,7 @@ import secrets
 import shutil
 import signal
 import socket
+import string
 import struct
 import sys
 import tempfile
@@ -64,6 +65,14 @@ def missing_tools(cerhost_exe: str) -> list[str]:
     if not cerhost_exe or not os.path.isfile(cerhost_exe):
         missing.append("CERHOST.exe")
     return missing
+
+
+_ALPHABET = string.ascii_letters + string.digits
+PASSWORD_LEN = 8  # o VNC usa so os 8 primeiros caracteres
+
+
+def _random_password() -> str:
+    return "".join(secrets.choice(_ALPHABET) for _ in range(PASSWORD_LEN))
 
 
 def _port_free(port: int) -> bool:
@@ -198,18 +207,28 @@ class CerhostBridge:
 
     proc_root = "/proc"      # onde ler o cmdline das sobras (os testes trocam)
 
-    def __init__(self, host: str, display: int, cerhost_exe: str, view_password: str,
+    def __init__(self, host: str, display: int, cerhost_exe: str, view_password: str = "",
                  control_password: str = "", runner=None, wineprefix: str = "",
-                 pidfile: str = "") -> None:
+                 pidfile: str = "", may_kill_wineserver=None) -> None:
         self.host = host
         self.display = display
         self.cerhost_exe = cerhost_exe
-        self.view_password = view_password
-        self.control_password = control_password
+        # Sem senhas recebidas, a ponte gera as suas: o x11vnc so escuta em 127.0.0.1 e quem
+        # liga nele e o hub, que le estas propriedades. Nunca vao para argv nem para o log.
+        if not view_password and not control_password:
+            view_password, control_password = _random_password(), _random_password()
+        elif not view_password:
+            view_password = _random_password()
+        self._view_password = view_password
+        self._control_password = control_password
         # prefixo Wine DEDICADO (opcional): so com ele o stop roda `wineserver -k`
         self.wineprefix = wineprefix
+        # O prefixo e compartilhado por todas as pontes (um prefixo novo por tela abriria as
+        # janelas de primeira execucao do Wine, sem ninguem para clicar): `wineserver -k` so
+        # quando nenhuma outra ponte estiver viva. A frota troca esta funcao.
+        self.may_kill_wineserver = may_kill_wineserver or (lambda: True)
         self.runner = runner or SubprocessRunner()
-        # arquivo de pids (ex.: data/cerhost.pids): as sobras de um Monitor que caiu feio
+        # arquivo de pids desta tela virtual (ex.: data/cerhost_99.pids): as sobras de um Monitor que caiu feio
         self.pidfile = pidfile
         self.state = "stopped"
         self.error: str | None = None
@@ -224,6 +243,25 @@ class CerhostBridge:
         self._not_before = 0.0
         self._last_port: int | None = None
         self._reported: set[int] = set()  # pids cuja morte ja foi para o log
+
+    def __repr__(self) -> str:  # sem as senhas
+        return f"<CerhostBridge {self.host} :{self.display} {self.state}>"
+
+    @property
+    def view_password(self) -> str:
+        return self._view_password
+
+    @view_password.setter
+    def view_password(self, value: str) -> None:
+        self._view_password = value
+
+    @property
+    def control_password(self) -> str:
+        return self._control_password
+
+    @control_password.setter
+    def control_password(self, value: str) -> None:
+        self._control_password = value
 
     # ------------------------------------------------------------------ ciclo de vida
     @property
@@ -777,8 +815,12 @@ class CerhostBridge:
                     with contextlib.suppress(FileNotFoundError):
                         (Path(self._tmpdir) / "senhas").unlink()
             if name == "cerhost" and proc is not None and self.wineprefix:
-                # so num prefixo dedicado: no padrao mataria outros programas Wine do usuario
-                await self._cmd(["wineserver", "-k"])
+                # so num prefixo dedicado (no padrao mataria outros programas Wine do usuario) e
+                # so sem outra ponte viva no mesmo prefixo (mataria o CERHost dela)
+                if self.may_kill_wineserver():
+                    await self._cmd(["wineserver", "-k"])
+                else:
+                    log.info("CERHost: outra tela da Beckhoff usa o prefixo Wine; sem wineserver -k")
         self._write_pidfile()
 
     def _drop_tmpdir(self) -> None:

@@ -30,7 +30,8 @@ def window(period: str, now: float) -> tuple[float, float, str]:
     return start, now, PERIODS[period]
 
 
-def _machine_row(storage, store, m, start: float, end: float, now: float, reason_labels: dict) -> dict:
+def _machine_row(storage, store, m, start: float, end: float, now: float, reason_labels: dict,
+                 client: str = "") -> dict:
     r = oee_calc.compute(storage, store, m.id, start, end, now)
     span = max(1.0, end - start)
     coverage = r["monitored_seconds"] / span
@@ -56,7 +57,7 @@ def _machine_row(storage, store, m, start: float, end: float, now: float, reason
                            "compare com cuidado.")
     pieces, bad = r["pieces"], r["bad"]
     return {
-        "id": m.id, "name": m.name, "kind": m.kind, "client": m.client,
+        "id": m.id, "name": m.name, "kind": m.kind, "client": client,
         "pieces": pieces, "bad": bad, "good": max(0, pieces - bad),
         "scrap_pct": round(100 * bad / pieces, 2) if pieces else None,
         "oee": r["oee"], "availability": r["availability"], "performance": r["performance"],
@@ -74,15 +75,16 @@ def _machine_row(storage, store, m, start: float, end: float, now: float, reason
     }
 
 
-def compare(mgr, period: str = "7d", now: float | None = None) -> dict:
-    """Uma linha por máquina cadastrada, no mesmo período."""
+def compare(mgr, period: str = "7d", now: float | None = None, machines=None, client_of=None) -> dict:
+    """Uma linha por máquina, no mesmo período. `machines`: só estas (as que o usuário vê);
+    None = todas as cadastradas."""
     now = time.time() if now is None else now
     start, end, label = window(period, now)
     store = mgr.store
     reason_labels = {r["code"]: r["label"] for r in store.list_reasons()}
     mdir = Path(getattr(mgr.settings, "machines_dir", "data/machines"))
     rows, missing = [], []
-    for m in store.list():
+    for m in (store.list() if machines is None else machines):
         storage = mgr.storage_of(m.id)
         opened = None
         if storage is None:
@@ -92,7 +94,8 @@ def compare(mgr, period: str = "7d", now: float | None = None) -> dict:
                 continue
             storage = opened = Storage(str(path))
         try:
-            rows.append(_machine_row(storage, store, m, start, end, now, reason_labels))
+            rows.append(_machine_row(storage, store, m, start, end, now, reason_labels,
+                                     client_of(m) if client_of else ""))
         finally:
             if opened is not None:
                 opened.close()

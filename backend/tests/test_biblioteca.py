@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app import library, main
 from app.machines import Machine, MachineStore
-from app.manager import MachineManager
+from app.manager import Fleet
 from tests.test_api_machines import _settings
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg não instalado")
@@ -52,25 +52,22 @@ class FakeIA:
 
 
 @pytest.fixture
-def api(tmp_path):
+def api(tmp_path, monkeypatch, accounts, client_as):
+    """Logado como conta mãe. A máquina CHY é do cliente ABC (ids['abc'])."""
     store = MachineStore(str(tmp_path / "m.db"))
-    chy = store.add(Machine(None, "Bancada CHY", "chy", "127.0.0.1")).id
+    abc = accounts.add_client("ABC").id
+    chy = store.add(Machine(None, "Bancada CHY", "chy", "127.0.0.1", client_id=abc)).id
     br = store.add(Machine(None, "JM228", "em63", "127.0.0.2")).id
-    store.set_active(chy)
     settings = _settings(tmp_path)
     settings.ia_provider, settings.ia_api_key, settings.ia_model, settings.ia_base_url = "groq", "chave", "", ""
     settings.conhecimento_dir = str(tmp_path / "sem-manual")
     settings.biblioteca_dir = str(tmp_path / "biblioteca")
     settings.biblioteca_max_mb = 5
-    main.app.state.manager = MachineManager(store, settings)
+    settings.ia_limite_dia_cliente = 0
+    monkeypatch.setattr(main.app.state, "fleet", Fleet(store, settings), raising=False)
     fake = FakeIA()
-    main.app.state.assistant_transport = httpx.MockTransport(fake)
-    try:
-        with TestClient(main.app) as client:
-            yield client, fake, settings, {"chy": chy, "br": br}
-    finally:
-        del main.app.state.manager
-        del main.app.state.assistant_transport
+    monkeypatch.setattr(main.app.state, "assistant_transport", httpx.MockTransport(fake), raising=False)
+    yield client_as("mae"), fake, settings, {"chy": chy, "br": br, "abc": abc}
 
 
 @pytest.fixture(scope="module")
@@ -104,7 +101,7 @@ def test_familia_da_maquina():
 
 @needs_ffmpeg
 def test_envio_transcreve_traduz_e_serve(api, video):
-    client, fake, settings, _ = api
+    client, fake, settings, ids = api
     r = client.post("/api/biblioteca/chy?nome=part1.mp4&titulo=Proteção do molde", content=video)
     assert r.status_code == 201, r.text
     item = r.json()
@@ -117,7 +114,7 @@ def test_envio_transcreve_traduz_e_serve(api, video):
     sent = fake.stt[0].content
     assert b"verbose_json" in sent and b"whisper-large-v3-turbo" in sent and b"language" not in sent
 
-    lst = client.get("/api/biblioteca?familia=chy").json()
+    lst = client.get(f"/api/biblioteca?familia=chy&machine_id={ids['chy']}").json()
     assert lst["painel_aberto"] == "chy" and lst["transcreve"] is True
     assert [i["titulo"] for i in lst["itens"]] == ["Proteção do molde"] and "transcricao" not in lst["itens"][0]
     assert client.get("/api/biblioteca?familia=br").json()["itens"] == []
@@ -134,7 +131,8 @@ def test_senhora_chen_cita_o_video_do_painel(api, video):
     item = client.post("/api/biblioteca/chy?nome=a.mp4&titulo=Proteção do molde", content=video).json()
     _wait(client, "chy", item["id"])
     fake.chat.clear()
-    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "como ajusto a segurança do molde?"}]})
+    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "como ajusto a segurança do molde?"}],
+                                                 "machine_id": ids["chy"]})
     data = r.json()
     assert data["tools_used"] == ["manuais_e_videos"]
     pre = [m for m in fake.chat[0]["messages"] if m["role"] == "tool"][0]
@@ -148,11 +146,10 @@ def test_senhora_chen_cita_o_video_do_painel(api, video):
     assert "painel CHY" in system and "manuais_e_videos" in system
 
     # máquina B&R não vê o vídeo da CHY (e sem material não faz a busca automática)
-    client.post(f"/api/machines/{ids['br']}/activate")
     fake.chat.clear()
-    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "como ajusto a segurança do molde?"}]})
+    r = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "como ajusto a segurança do molde?"}],
+                                                 "machine_id": ids["br"]})
     assert r.json()["tools_used"] == [] and r.json()["fontes"] == []
-    assert main._tool_biblioteca("segurança do molde")["material_cadastrado"].startswith("nenhum")
 
 
 @needs_ffmpeg
@@ -228,3 +225,32 @@ def test_minuto_e_o_da_frase_que_responde(tmp_path):
     hits = [{**hit}]
     src = main._sources("No vídeo Segurança, aos 0:03, ele entra na tela de fechamento.", hits)
     assert src[0]["minuto"] == "0:03" and src[0]["segundos"] == 3  # o minuto que ela citou
+
+
+def test_cliente_ve_e_assiste_mas_so_a_equipe_muda(api, client_as, accounts):
+    mae, _, _, ids = api
+    item = mae.post("/api/biblioteca/chy?nome=m.pdf&titulo=Manual CHY", content=b"%PDF-1.4 vazio").json()
+    cli = client_as("cliente", ids["abc"])
+    lst = cli.get(f"/api/biblioteca?machine_id={ids['chy']}").json()
+    assert [i["titulo"] for i in lst["itens"]] == ["Manual CHY"] and lst["painel_aberto"] == "chy"
+    assert cli.get(f"/api/biblioteca/chy/{item['id']}").status_code == 200
+    assert cli.get(f"/api/biblioteca/chy/{item['id']}/arquivo").status_code == 200
+    # máquina que não é dele: não revela o painel
+    assert cli.get(f"/api/biblioteca?machine_id={ids['br']}").status_code == 404
+    # enviar, renomear, legenda, transcrever e apagar: só a equipe
+    assert cli.post("/api/biblioteca/chy?nome=x.pdf", content=b"%PDF-1.4 x").status_code == 403
+    assert cli.patch(f"/api/biblioteca/chy/{item['id']}", json={"titulo": "x"}).status_code == 403
+    assert cli.put(f"/api/biblioteca/chy/{item['id']}/transcricao", content=b"0:01 oi").status_code == 403
+    assert cli.post(f"/api/biblioteca/chy/{item['id']}/transcrever").status_code == 403
+    assert cli.delete(f"/api/biblioteca/chy/{item['id']}").status_code == 403
+    tec = client_as("tecnico")
+    assert tec.patch(f"/api/biblioteca/chy/{item['id']}", json={"titulo": "Manual CHY v2"}).status_code == 200
+    assert tec.delete(f"/api/biblioteca/chy/{item['id']}").status_code == 204
+    details = [r["detail"] for r in accounts.audit() if r["action"] == "cadastro"]
+    assert any("enviou" in d and "Manual CHY" in d for d in details)
+    assert any("apagou" in d and "Manual CHY v2" in d for d in details)
+
+
+def test_biblioteca_precisa_de_login(api):
+    from tests.conftest import HttpsClient
+    assert HttpsClient().get("/api/biblioteca").status_code == 401

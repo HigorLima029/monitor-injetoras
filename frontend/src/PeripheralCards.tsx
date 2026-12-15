@@ -101,7 +101,7 @@ function PeripheralCard({ p, machineName }: { p: PeripheralLive; machineName: st
             <h4>Comunicação</h4>
             <table className="peri-table">
               <tbody>
-                <tr><td>Endereço</td><td className="num">{p.host}:{p.port}</td></tr>
+                {p.host && <tr><td>Endereço</td><td className="num">{p.host}:{p.port}</td></tr>}
                 <tr><td>Leituras sem erro</td><td className="num">{p.counters.leituras_ok ?? '—'}</td></tr>
                 <tr><td>Erros de leitura</td><td className="num">{p.counters.erros ?? '—'}</td></tr>
                 <tr><td>Última resposta do Shini</td><td className="num">{p.counters.segundos_desde_ultima_leitura == null ? '—' : `há ${p.counters.segundos_desde_ultima_leitura} s`}</td></tr>
@@ -114,9 +114,9 @@ function PeripheralCard({ p, machineName }: { p: PeripheralLive; machineName: st
   )
 }
 
-/** Cards dos periféricos da máquina aberta (só aparecem se ela tiver algum cadastrado). */
-export function PeripheralCards({ machineName }: { machineName: string }) {
-  const data = usePoll<{ peripherals: PeripheralLive[] }>('/api/peripherals/live', 3000).data
+/** Cards dos periféricos desta máquina (só aparecem se ela tiver algum cadastrado). */
+export function PeripheralCards({ machineName, api }: { machineName: string; api: (path: string) => string }) {
+  const data = usePoll<{ peripherals: PeripheralLive[] }>(api('/peripherals/live'), 3000).data
   const list = data?.peripherals ?? []
   if (list.length === 0) return null
   return <>{list.map((p) => <PeripheralCard key={p.id} p={p} machineName={machineName} />)}</>

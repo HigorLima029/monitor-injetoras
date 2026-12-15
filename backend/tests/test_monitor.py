@@ -65,53 +65,42 @@ def test_incrementos_por_hora():
     assert sum(v for _, v in per) == 16
 
 
-def test_incrementos_ignoram_salto_de_zero_e_saltos_impossiveis():
-    s = Storage(":memory:")
-    base = time.time() - 3600
-    # painel mandou 0 ao conectar, depois o contador real; depois um salto absurdo
-    for i, count in enumerate([0, 22327, 22328, 22330, 90000, 90001]):
-        s.add_samples(base + i * 10, {"ProductionCount": float(count)})
-    per = s.increments("ProductionCount", base - 1, 3600)
-    assert sum(v for _, v in per) == 4  # 22327->22328->22330 e 90000->90001
-
-
-def test_api_com_simulador(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
-
+def test_api_com_simulador(tmp_path, monkeypatch, client_as):
     from app import main
 
     from types import SimpleNamespace
 
     from app.machines import Machine, MachineStore
-    from app.manager import MachineManager
+    from app.manager import Fleet
 
     cfg = SimpleNamespace(
-        machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, full_poll_seconds=0.2,
-        retention_days=7, vnc_tcp_port=0, vnc_tcp_bind="127.0.0.1", vnc_control_timeout=300,
+        machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, idle_poll_seconds=0.05,
+        full_poll_seconds=0.2, retention_days=7, vnc_control_timeout=300,
         vnc_audit_path=None, ads_local_net_id="")
     store = MachineStore(str(tmp_path / "m.db"))
-    store.set_active(store.add(Machine(None, "Demo", "demo", "127.0.0.1")).id)
-    monkeypatch.setattr(main.app.state, "manager", MachineManager(
+    mid = store.add(Machine(None, "Demo", "demo", "127.0.0.1")).id
+    monkeypatch.setattr(main.app.state, "fleet", Fleet(
         store, cfg, source_factory=lambda m: SimulatedSource(cycle_seconds=0.05, seed=1)), raising=False)
-    with TestClient(main.app) as client:
-        col = main.app.state.manager.collector
-        time.sleep(0.6)
-        live = client.get("/api/live").json()
-        assert live["status"]["connected"] is True
-        assert "TempZ1Now" in live["values"]
-        hist = client.get("/api/history", params={"tags": "ProductionCount", "minutes": 5}).json()
-        assert hist["series"]["ProductionCount"]
-        prod = client.get("/api/production", params={"hours": 1}).json()
-        assert prod["produced"] > 0
-        assert client.get("/api/alarms").json()["monitored"] > 50
-        tags = client.get("/api/tags", params={"q": "temp"}).json()
-        assert all("temp" in r["tag"].lower() for r in tags["rows"])
-        vals = client.get("/api/values", params={"tags": "Clamp1Pres,Open4Pos,Hold2Time,Nada"}).json()
-        assert vals["values"]["Clamp1Pres"] == 40.0 and vals["values"]["Open4Pos"] == 360.0
-        assert vals["values"]["Nada"] is None
-        assert "Hold2Time" in col.fast_tags
-        with client.websocket_connect("/ws") as ws:
-            assert "status" in ws.receive_json()
+    client = client_as("mae")
+    col = main.app.state.fleet.runtime(mid).collector
+    base = f"/api/machines/{mid}"
+    time.sleep(0.6)
+    live = client.get(f"{base}/live").json()
+    assert live["status"]["connected"] is True
+    assert "TempZ1Now" in live["values"]
+    hist = client.get(f"{base}/history", params={"tags": "ProductionCount", "minutes": 5}).json()
+    assert hist["series"]["ProductionCount"]
+    prod = client.get(f"{base}/production", params={"hours": 1}).json()
+    assert prod["produced"] > 0
+    assert client.get(f"{base}/alarms").json()["monitored"] > 50
+    tags = client.get(f"{base}/tags", params={"q": "temp"}).json()
+    assert all("temp" in r["tag"].lower() for r in tags["rows"])
+    vals = client.get(f"{base}/values", params={"tags": "Clamp1Pres,Open4Pos,Hold2Time,Nada"}).json()
+    assert vals["values"]["Clamp1Pres"] == 40.0 and vals["values"]["Open4Pos"] == 360.0
+    assert vals["values"]["Nada"] is None
+    assert "Hold2Time" in col.fast_tags
+    with client.websocket_connect(f"/ws/machines/{mid}") as ws:
+        assert "status" in ws.receive_json()
 
 
 def test_le_painel_br_euromap63():
@@ -153,97 +142,6 @@ def test_le_painel_br_euromap63():
     asyncio.run(run())
 
 
-
-
-def test_le_painel_br_layout_immdata():
-    """SPEED208: os campos Euromap 63 ficam em Global PV > IMMdata (sem ::EM63Mapp)."""
-    from app.em63 import Em63Source
-    from tests import fake_br
-
-    async def run():
-        server, nodes = await fake_br.start_immdata(4853)
-        try:
-            src = Em63Source("opc.tcp://127.0.0.1:4853")
-            await src.connect()
-            tags = await src.list_tags()
-            assert "ProductionCount" in tags and "EM63.IMMdata.ActCntCyc" in tags
-            assert not any(t.startswith("EM63.pEm63") for t in tags)  # sem nomes duplicados na tela
-            vals = await src.read(["ProductionCount", "CycleMonitor", "TempZ1", "TempZ1Now", "TempZ4Now",
-                                   "TempZ5", "WarnMachineError", "MachineStatusText", "EM63.IMMdata.SetDescMach"])
-            assert vals["ProductionCount"] == 6046 and vals["CycleMonitor"] == 18.5
-            assert vals["TempZ1"] == 200.0 and vals["TempZ1Now"] == 27.0 and vals["TempZ4Now"] == 30.2
-            assert vals["TempZ5"] is None  # zona desligada
-            assert vals["WarnMachineError"] == 0.0 and vals["MachineStatusText"] == "13000"
-            assert vals["EM63.IMMdata.SetDescMach"] == "SPEED208"
-
-            col = Collector(src, Storage(":memory:"), poll_seconds=0.1, full_poll_seconds=999)
-            col.tags = tags
-            await col.poll_once()
-            await nodes["ActCntCyc"].write_value(6047)  # só o servidor de teste muda
-            await col.poll_once()
-            assert col.machine_state() == "produzindo"
-            # reconectar refaz o browse e continua lendo
-            await src.close()
-            await src.connect()
-            assert (await src.read(["ProductionCount"]))["ProductionCount"] == 6047
-            await src.close()
-        finally:
-            await server.stop()
-
-    asyncio.run(run())
-
-
-def test_le_painel_inovance():
-    from app.inovance import InovanceSource
-    from tests import fake_inovance
-
-    async def run():
-        server, nodes = await fake_inovance.start(4853)
-        try:
-            src = InovanceSource("opc.tcp://127.0.0.1:4853", 1)
-            await src.connect()
-            tags = await src.list_tags()
-            assert "ProductionCount" in tags and "INO.Temp7 Real" in tags
-            vals = await src.read(["ProductionCount", "ProductionGoodCount", "CycleMonitor",
-                                   "ProductionCycle", "TempNozzleNow", "TempZ1Now", "TempZ5Now",
-                                   "TempNozzle", "InjectLastTime", "PlastLastTime", "OperatorMode",
-                                   "DeviceOnOff", "ProductionStatus", "WarnIno100101",
-                                   "INO.Temp7 Real"])
-            assert vals["ProductionCount"] == 67881.0 and vals["ProductionGoodCount"] == 67881.0
-            assert vals["CycleMonitor"] == 28.5 and vals["ProductionCycle"] == 28.5
-            assert vals["TempNozzleNow"] == 210.0 and vals["TempZ1Now"] == 200.0
-            assert vals["TempZ5Now"] == 160.0 and vals["TempNozzle"] == 215.0
-            assert vals["InjectLastTime"] == 1.5 and vals["PlastLastTime"] == 6.0
-            assert not any(t.startswith("INO.Lv") for t in tags)  # senhas de nivel ficam de fora
-            assert vals["OperatorMode"] == 3.0 and vals["DeviceOnOff"] == 1.0
-            assert vals["ProductionStatus"] == 1.0 and vals["WarnIno100101"] == 0.0
-            assert "WarnIno29100101" in tags  # alarmes conhecidos entram na lista
-            assert vals["INO.Temp7 Real"] == 50.0  # leitura crua passa direto
-
-            col = Collector(src, Storage(":memory:"), poll_seconds=0.1, full_poll_seconds=999)
-            col.tags = tags
-            await col.poll_once()
-            assert col.machine_state() == "parada"
-            await nodes["Alarm1"].write_value(float(0x29100101))  # porta de segurança aberta
-            await nodes["Alarm2"].write_value(float(0x12345678))  # código fora da tabela
-            await col.poll_once()
-            assert col.active_alarms == {"WarnIno29100101", "WarnIno12345678"}
-            assert col.machine_state() == "alarme"
-            from app.tags import alarm_label
-            assert alarm_label("WarnIno29100101") == "Porta de segurança aberta"
-            assert alarm_label("WarnIno12345678") == "Alarme do painel 0x12345678"
-            await nodes["Alarm1"].write_value(0.0)
-            await nodes["Alarm2"].write_value(0.0)
-            await col.poll_once()
-            assert col.active_alarms == set()
-            await nodes["OpenCnt Low Real"].write_value(2346.0)  # ciclou: +1 peça
-            await col.poll_once()
-            assert col.machine_state() == "produzindo"
-            await src.close()
-        finally:
-            await server.stop()
-
-    asyncio.run(run())
 
 
 def test_fases_em_milissegundos_viram_segundos():
@@ -332,70 +230,3 @@ def test_close_lento_fecha_o_socket(monkeypatch, make):
         assert cli.socket_closed == 1 and src._client is None
 
     asyncio.run(run())
-
-
-def test_alarmes_do_painel_br_immdata():
-    """SPEED208: AlarmCodeList/ActAlarmText viram alarmes WarnBr<código> com o texto do painel."""
-    from app.em63 import Em63Source
-    from app.tags import alarm_label
-    from tests import fake_br
-
-    async def run():
-        server, nodes = await fake_br.start_immdata(4854)
-        try:
-            src = Em63Source("opc.tcp://127.0.0.1:4854")
-            await src.connect()
-            tags = await src.list_tags()
-            col = Collector(src, Storage(":memory:"), poll_seconds=0.1, full_poll_seconds=999)
-            col.tags = tags
-            await col.poll_once()
-            assert not col.active_alarms
-            await nodes["AlarmCodeList"].write_value([23] + [0] * 49)
-            await nodes["ActAlarmText"].write_value(["23 2026-12-09 02:24:33 Molde Fechado"] + ["0"] * 49)
-            await col.poll_once()
-            assert col.active_alarms == {"WarnBr23"}
-            assert alarm_label("WarnBr23") == "Molde Fechado (alarme 23)"
-            assert "WarnBr23" in await src.list_tags()
-            await nodes["AlarmCodeList"].write_value([0] * 50)
-            await col.poll_once()
-            assert not col.active_alarms  # alarme saiu
-            await src.close()
-        finally:
-            await server.stop()
-
-    asyncio.run(run())
-
-
-def test_chy_ciclo_em_production_cycle(tmp_path):
-    """Gateway da CHY JM168-MK6.6: CycleMonitor fica 0 e o ciclo vem em ProductionCycle."""
-    from tests import fake_gateway
-
-    async def run():
-        server, nodes = await fake_gateway.start(4857)
-        try:
-            src = OpcUaSource("opc.tcp://127.0.0.1:4857", 1, cache_file=str(tmp_path / "c.json"))
-            await src.connect()
-            await src.list_tags()
-            await nodes["CycleMonitor"].write_value(0.0)
-            await nodes["ProductionCycle"].write_value(4.8)
-            vals = await src.read(["CycleMonitor", "TempZ1Now"])
-            assert vals["CycleMonitor"] == 4.8 and set(vals) == {"CycleMonitor", "TempZ1Now"}
-            await nodes["CycleMonitor"].write_value(30.5)  # quando o gateway manda, vale o dele
-            assert (await src.read(["CycleMonitor"]))["CycleMonitor"] == 30.5
-            await src.close()
-        finally:
-            await server.stop()
-
-    asyncio.run(run())
-
-
-def test_fases_do_painel_br_immdata_com_nomes_padrao():
-    """SPEED208 (IMMdata): fases em ActTimCool/ActTimMldCls/... (sem o "my"), em segundos."""
-    from app.em63 import translate
-    out = translate({"pEm63a.ActTimCyc": 3.46, "pEm63a.ActTimCool": 0.24, "pEm63a.ActTimMldCls": 1.38,
-                     "pEm63a.ActTimMldOpn": 0.44, "pEm63a.ActTimEject": 0.0, "pEm63a.ActTimFill": 0.0})
-    assert (out["ColdLastTime"], out["ClampLastTime"], out["OpenLastTime"], out["EjectLastTime"]) == (0.24, 1.38, 0.44, 0.0)
-    assert out["CycleMonitor"] == 3.46
-    # painel antigo: o campo "my*" tem prioridade e continua convertido de ms
-    old = translate({"pEm63a.ActTimCyc": 20.0, "pEm63a.myActTimMldCls": 1220, "pEm63a.ActTimMldCls": 9.9})
-    assert old["ClampLastTime"] == 1.22

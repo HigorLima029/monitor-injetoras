@@ -1,18 +1,13 @@
-import { AlertTriangle, Boxes, Sparkles, Wrench, ClipboardList, Factory, FileDown, PauseCircle, SlidersHorizontal, Server, MonitorPlay, LayoutDashboard, ListTree, Monitor, Moon, Package, Sun, SunMoon, Thermometer, Tv, BarChart3, BookOpen } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { Info, MachineList } from './api'
-import { activateMachine, getJson, usePoll, useLive } from './api'
+import {
+  AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
+  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown, Sparkles, BookOpen, Wrench, BarChart3, Tv } from 'lucide-react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import type { Info } from './api'
+import { machineUrl, usePoll, useLive } from './api'
+import { isStaff, ROLE_LABEL, useMe, type Me } from './auth'
+import { AuditPage, ClientsPage, MyAccountPage, UsersPage } from './AdminPages'
+import { LoginPage } from './LoginPage'
 import { MachinesPage } from './MachinesPage'
-import { MoldsPage } from './MoldsPage'
-import { OrdersPage } from './OrdersPage'
-import { StopsPage } from './StopsPage'
-import { ParamsPage } from './ParamsPage'
-import { ReportsPage } from './ReportsPage'
-import { AuvoPage } from './AuvoPage'
-import { ComparePage } from './ComparePage'
-import { BibliotecaPage } from './BibliotecaPage'
-import { FactoryPanel } from './FactoryPanel'
-import { SenhoraChenPage } from './SenhoraChenPage'
 import { StateBadge } from './components/widgets'
 import { EstoPanel } from './hmi/EstoPanel'
 import { HmiPanel } from './hmi/HmiPanel'
@@ -20,251 +15,252 @@ import { TelaAoVivo } from './TelaAoVivo'
 import { ago } from './format'
 import { AlarmsPage, Overview, ProductionPage, Temperatures, Variables, type PageProps } from './pages'
 import { useTheme, type ThemeChoice } from './theme'
+import { MoldsPage } from './MoldsPage'
+import { StopsPage } from './StopsPage'
+import { OrdersPage } from './OrdersPage'
+import { ParamsPage } from './ParamsPage'
+import { ReportsPage } from './ReportsPage'
+import { SenhoraChenPage } from './SenhoraChenPage'
+import { BibliotecaPage } from './BibliotecaPage'
+import { AuvoPage } from './AuvoPage'
+import { ComparePage } from './ComparePage'
+import { FactoryPanel } from './FactoryPanel'
+import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
-type PageId = 'maquinas' | 'moldes' | 'ordens' | 'auvo' | 'comparar' | 'geral' | 'fabrica' | 'chen' | 'biblioteca' | 'painel' | 'tela' | 'temperaturas' | 'producao' | 'paradas' | 'parametros' | 'relatorios' | 'alarmes' | 'variaveis'
-
-const PAGES: { id: PageId; label: string; icon: ReactNode; render: (p: PageProps) => ReactNode }[] = [
-  { id: 'maquinas', label: 'Máquinas', icon: <Server size={18} />, render: () => null /* desenhada no App, que passa os callbacks */ },
-  { id: 'moldes', label: 'Moldes', icon: <Boxes size={18} />, render: () => null /* não depende da máquina aberta */ },
-  { id: 'ordens', label: 'Ordens', icon: <ClipboardList size={18} />, render: () => null /* todas as máquinas */ },
-  { id: 'auvo', label: 'Tarefas Auvo', icon: <Wrench size={18} />, render: () => null /* não depende da máquina aberta */ },
-  { id: 'comparar', label: 'Comparar máquinas', icon: <BarChart3 size={18} />, render: () => null /* todas as máquinas */ },
+const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
   { id: 'geral', label: 'Visão geral', icon: <LayoutDashboard size={18} />, render: (p) => <Overview {...p} /> },
-  { id: 'fabrica', label: 'Painel da fábrica', icon: <Tv size={18} />, render: (p) => <FactoryPanel live={p.live} /> },
-  { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={p.info.machine_id} machineId={p.info.machine_id} machineName={p.info.machine_name ?? 'máquina aberta'} /> },
-  { id: 'biblioteca', label: 'Manuais e vídeos', icon: <BookOpen size={18} />, render: (p) => <BibliotecaPage key={p.info.painel ?? ''} painel={p.info.painel} machineName={p.info.machine_name} /> },
+  { id: 'chen', label: 'Senhora Chen', icon: <Sparkles size={18} />, render: (p) => <SenhoraChenPage key={`${p.info.machine_id}-${p.me.id}`} machineId={p.info.machine_id} machineName={p.info.machine_name} userId={p.me.id} /> },
+  { id: 'biblioteca', label: 'Manuais e vídeos', icon: <BookOpen size={18} />, render: (p) => <BibliotecaPage key={`${p.info.machine_id}-${p.info.painel ?? ''}`} machineId={p.info.machine_id} painel={p.info.painel} machineName={p.info.machine_name} /> },
   { id: 'painel', label: 'Painel da máquina', icon: <Monitor size={18} />, render: (p) => p.info.profile === 'inovance'
-    ? <EstoPanel status={p.live?.status ?? null} />
-    : <HmiPanel status={p.live?.status ?? null} /> },
-  // key: trocar de máquina monta uma Tela ao vivo nova (senha e sessão do painel novo).
-  { id: 'tela', label: 'Tela ao vivo', icon: <MonitorPlay size={18} />, render: (p) => <TelaAoVivo key={p.info.machine_id} machineName={p.info.machine_name} kind={p.info.kind} /> },
+    ? <EstoPanel status={p.live?.status ?? null} api={p.api} />
+    : <HmiPanel status={p.live?.status ?? null} api={p.api} /> },
+  { id: 'tela', label: 'Tela ao vivo', icon: <MonitorPlay size={18} />, render: (p) => <TelaAoVivo key={`${p.info.machine_id}-${p.asClient}`} me={p.me} machineId={p.info.machine_id} machineName={p.info.machine_name} kind={p.info.kind} asClient={p.asClient} /> },
   { id: 'temperaturas', label: 'Temperaturas', icon: <Thermometer size={18} />, render: (p) => <Temperatures {...p} /> },
   { id: 'producao', label: 'Produção', icon: <Package size={18} />, render: (p) => <ProductionPage {...p} /> },
-  { id: 'paradas', label: 'Paradas', icon: <PauseCircle size={18} />, render: (p) => <StopsPage key={p.info.machine_id} /> },
-  { id: 'parametros', label: 'Parâmetros', icon: <SlidersHorizontal size={18} />, render: (p) => <ParamsPage key={p.info.machine_id} /> },
-  { id: 'relatorios', label: 'Relatórios', icon: <FileDown size={18} />, render: (p) => <ReportsPage key={p.info.machine_id} machineName={p.info.machine_name ?? 'máquina aberta'} /> },
+  { id: 'paradas', label: 'Paradas', icon: <PauseCircle size={18} />, render: (p) => <StopsPage key={p.info.machine_id} machineId={p.info.machine_id} api={p.api} canEditReasons={isStaff(p.me) && !p.asClient} /> },
+  { id: 'parametros', label: 'Parâmetros', icon: <SlidersHorizontal size={18} />, render: (p) => <ParamsPage key={p.info.machine_id} machineId={p.info.machine_id} api={p.api} /> },
+  { id: 'relatorios', label: 'Relatórios', icon: <FileDown size={18} />, render: (p) => <ReportsPage key={p.info.machine_id} machineName={p.info.machine_name} api={p.api} /> },
   { id: 'alarmes', label: 'Alarmes', icon: <AlertTriangle size={18} />, render: (p) => <AlarmsPage {...p} /> },
   { id: 'variaveis', label: 'Variáveis', icon: <ListTree size={18} />, render: (p) => <Variables {...p} /> },
 ]
+const ADMIN_PAGES: { id: AdminPageId; label: string; icon: ReactNode }[] = [
+  { id: 'clientes', label: 'Clientes', icon: <Building2 size={18} /> },
+  { id: 'usuarios', label: 'Usuários', icon: <Users size={18} /> },
+  { id: 'registros', label: 'Registros', icon: <ClipboardList size={18} /> },
+]
 
 const THEME_NEXT: Record<ThemeChoice, ThemeChoice> = { auto: 'light', light: 'dark', dark: 'auto' }
-/** Logo da Chen Hsong (versão para fundo escuro) em frontend/public/logo-chenhsong.png.
- * Se o arquivo faltar, aparece o ícone de fábrica em laranja. */
-function BrandLogo({ onFail }: { onFail: () => void }) {
-  return <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={onFail} />
-}
-
 const THEME_TEXT: Record<ThemeChoice, string> = { auto: 'Tema: do sistema', light: 'Tema: claro', dark: 'Tema: escuro' }
 
-function pageFromHash(): PageId {
-  const h = window.location.hash.replace('#', '').split('?')[0] as PageId
-  return PAGES.some((p) => p.id === h) ? h : 'geral'
+export default function App() {
+  const { me, loading, offline, setMe, logout } = useMe()
+  const [wasLogged, setWasLogged] = useState(false)
+  useEffect(() => { if (me) setWasLogged(true) }, [me])
+
+  if (loading) return <main className="login-page"><p className="muted">Carregando…</p></main>
+  if (!me) {
+    return (
+      <>
+        {offline && (
+          <div className="banner error" role="alert" style={{ margin: 16 }}>
+            <AlertTriangle size={18} aria-hidden="true" />
+            <p>O servidor do Monitor não respondeu. Confira se ele está rodando e recarregue a página.</p>
+          </div>
+        )}
+        <LoginPage onLogged={setMe} expired={wasLogged} />
+      </>
+    )
+  }
+  return <Shell me={me} onLogout={logout} />
 }
 
-export default function App() {
-  const [page, setPage] = useState<PageId>(pageFromHash)
+function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
+  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash))
   const { choice, setChoice, tokens } = useTheme()
-  const { live, linked, changedTo, changeSeq, openSeq } = useLive()
-  const { data: info, error: infoError, reload: reloadInfo, set: setInfo } = usePoll<Info>('/api/info', 30000)
-  const { data: machines, reload: reloadMachines } = usePoll<MachineList>('/api/machines', 30000)
   const [now, setNow] = useState(() => Date.now() / 1000)
-  const [switchError, setSwitchError] = useState<string | null>(null)
-  const [changedNotice, setChangedNotice] = useState<string | null>(null)
-  // Máquina que esta aba está mostrando: a faixa "mudou" só aparece se a nova for outra
-  // (reabrir a mesma máquina, ex. depois de editar o IP ou reiniciar, não é uma troca).
-  const shownId = useRef<number | null>(null)
-  useEffect(() => { if (info) shownId.current = info.machine_id ?? null }, [info])
+  const staff = isStaff(me)
+  const [logoOk, setLogoOk] = useState(true)
+  // "Ver como o cliente" vale para a máquina aberta nesta aba (conta mãe e técnico)
+  const [asClient, setAsClient] = useState(false)
+  const machineId = route.kind === 'm' ? route.id : null
+  useEffect(() => { setAsClient(false) }, [machineId])
+  const viewAsClient = staff && asClient
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now() / 1000), 1000)
-    const onHash = () => setPage(pageFromHash())
+    const onHash = () => setRoute(parseRoute(window.location.hash))
     window.addEventListener('hashchange', onHash)
     return () => { window.clearInterval(id); window.removeEventListener('hashchange', onHash) }
   }, [])
 
-  const go = (id: PageId) => { window.location.hash = id; setPage(id) }
+  // página de administração só para a conta mãe: os outros voltam para Máquinas
+  useEffect(() => {
+    const todos = ['m', 'maquinas', 'conta', 'moldes', 'ordens', 'comparar', 'fabrica']
+    const permitido = todos.includes(route.kind) || me.role === 'mae' || (route.kind === 'auvo' && staff)
+    if (!permitido) window.location.hash = '#/maquinas'
+  }, [route, me.role, staff])
+
+  const infoUrl = machineId === null ? null : machineUrl(machineId, '/info', viewAsClient)
+  const info = usePoll<Info>(infoUrl, 30000)
+  const { live, linked, gone } = useLive(machineId, viewAsClient)
+  const notFound = machineId !== null && (gone || info.status === 404)
+  // só o dado desta máquina E desta visão (equipe ou "como o cliente"): nada da anterior aparece
+  const current = info.data && info.dataUrl === infoUrl ? info.data : null
+
+  // A réplica da tela é da IHM CHY; num painel B&R/Beckhoff ela não se aplica.
+  const pages = MACHINE_PAGES.filter((p) =>
+    (p.id !== 'painel' || current?.kind === 'chy' || current?.kind === 'demo' || current?.kind === 'inovance') &&
+    (p.id !== 'tela' || current?.vnc === true))
+  const page = route.kind === 'm' ? (pages.find((p) => p.id === route.page) ?? pages[0]) : null
+  // uma página que não existe para este tipo de máquina vira a Visão geral
+  useEffect(() => {
+    if (route.kind === 'm' && current && page && page.id !== route.page) window.location.replace(machineHref(route.id, page.id))
+  }, [route, current, page])
+
   const status = live?.status
   const activeCount = status?.active_alarms.length ?? 0
-  const noMachine = machines !== null && machines.active_id === null
-
-  // A máquina aberta mudou (por esta aba ou por outra pessoa): recarrega tudo e avisa por 8 s.
-  // Logo depois da troca o servidor ainda pode estar fechando a máquina anterior (503 em 4G):
-  // tenta o /api/info de novo, cada vez esperando mais, por uns 30 s, até vir a máquina nova.
-  useEffect(() => {
-    if (changeSeq === 0) return
-    let stale = false
-    const wait = (ms: number) => new Promise((done) => window.setTimeout(done, ms))
-    const before = shownId.current
-    ;(async () => {
-      reloadMachines()
-      let fresh: Info | null = null
-      for (const ms of [0, 500, 1000, 2000, 4000, 8000, 8000, 8000]) {
-        if (ms) await wait(ms)
-        if (stale) return
-        const got = await getJson<Info>('/api/info').catch(() => null)
-        if (stale) return
-        if (got && (changedTo === null || got.machine_id === changedTo)) { fresh = got; break }
-      }
-      if (fresh) setInfo(fresh)
-      reloadInfo()
-      const list = await getJson<MachineList>('/api/machines').catch(() => null)
-      if (stale) return
-      reloadMachines()
-      const name = fresh?.machine_name ?? list?.machines.find((m) => m.id === changedTo)?.name
-      const reallyChanged = changedTo === null || before === null || changedTo !== before
-      if (name && reallyChanged) setChangedNotice(`A máquina aberta mudou para ${name}.`)
-    })()
-    return () => { stale = true }
-  }, [changeSeq, changedTo, reloadInfo, reloadMachines, setInfo])
-
-  // O fluxo ao vivo voltou depois de cair: a máquina pode ter mudado enquanto isso.
-  useEffect(() => {
-    if (openSeq > 1) { reloadInfo(); reloadMachines() }
-  }, [openSeq, reloadInfo, reloadMachines])
-
-  useEffect(() => {
-    if (!changedNotice) return
-    const id = window.setTimeout(() => setChangedNotice(null), 8000)
-    return () => window.clearTimeout(id)
-  }, [changedNotice])
-
-  // A réplica da tela existe para a IHM CHY e para o painel ESTO (Inovance); num B&R/Beckhoff não se aplica.
-  const pages = noMachine
-    ? PAGES.filter((p) => p.id === 'maquinas' || p.id === 'moldes' || p.id === 'ordens' || p.id === 'auvo' || p.id === 'comparar')
-    : PAGES.filter((p) =>
-        (p.id !== 'painel' || info?.kind === 'chy' || info?.kind === 'demo' || info?.kind === 'inovance' || (info?.kind === undefined && info?.profile === 'chy')) &&
-        (p.id !== 'tela' || info?.vnc === true))
-  // Sem máquina aberta só existe Máquinas; com ela, uma página que deixou de existir cai na Visão geral.
-  const current = pages.find((p) => p.id === page) ?? pages.find((p) => p.id === 'geral') ?? pages[0]
-  const currentId = current.id
-
-  // Ao mudar de tipo, uma página que não existe mais no novo tipo volta para a Visão geral.
-  useEffect(() => {
-    if (!info || noMachine) return
-    if (page !== currentId) go(currentId)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [info?.machine_id, info?.kind, info?.vnc, noMachine])
-  useEffect(() => {
-    if (noMachine && page !== 'maquinas' && page !== 'moldes' && page !== 'ordens' && page !== 'auvo' && page !== 'comparar') go('maquinas')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noMachine])
-
-  const opened = () => { setSwitchError(null); reloadInfo(); reloadMachines() }
-  const switchTo = async (id: number) => {
-    try {
-      await activateMachine(id)
-      opened()
-    } catch (e) {
-      setSwitchError(e instanceof Error ? e.message : String(e))
-      reloadMachines()
-    }
-  }
-  const [logoOk, setLogoOk] = useState(true)
-  const brandSub = info?.profile === 'em63' ? 'OPC-UA · painel B&R'
-    : info?.profile === 'ads' ? 'ADS · painel Beckhoff'
-    : info?.profile === 'inovance' ? 'OPC-UA · painel Inovance' : 'OPC-UA · gateway Mega'
-  // 503 = nenhuma máquina aberta (ainda não sabemos pelo /api/machines): não é servidor fora do ar.
-  const mgrDown = infoError && !noMachine && !infoError.includes(' 503 ')
+  // estável entre renders: os painéis refazem a busca só quando a máquina ou a visão mudam
+  const api = useCallback((path: string) => machineUrl(machineId ?? 0, path, viewAsClient), [machineId, viewAsClient])
 
   return (
     <div className="shell">
       <nav className="rail" aria-label="Seções">
         <div className={`brand${logoOk ? ' com-logo' : ''}`}>
-          {logoOk ? <BrandLogo onFail={() => setLogoOk(false)} /> : <Factory size={26} className="brand-mark" aria-hidden="true" />}
-          <div><strong>Monitor de Injetoras</strong><span>{brandSub}</span></div>
+          {logoOk
+            ? <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={() => setLogoOk(false)} />
+            : <Factory size={26} className="brand-mark" aria-hidden="true" />}
+          <div><strong>Monitor de Injetoras</strong><span>{me.role === 'cliente' ? me.client_name : 'Chen Hsong'}</span></div>
         </div>
         <div className="nav">
-          {pages.map((p) => (
-            <button key={p.id} aria-current={currentId === p.id ? 'page' : undefined} onClick={() => go(p.id)}>
-              {p.icon}{p.label}
-              {p.id === 'alarmes' && activeCount > 0 && <span className="count" aria-label={`${activeCount} ativos`}>{activeCount}</span>}
-            </button>
-          ))}
+          <a href="#/maquinas" aria-current={route.kind === 'maquinas' ? 'page' : undefined}>
+            <Server size={18} />Máquinas
+          </a>
+          <a href="#/moldes" aria-current={route.kind === 'moldes' ? 'page' : undefined}>
+            <Boxes size={18} />Moldes
+          </a>
+          <a href="#/ordens" aria-current={route.kind === 'ordens' ? 'page' : undefined}>
+            <ClipboardCheck size={18} />Ordens
+          </a>
+          <a href="#/fabrica" aria-current={route.kind === 'fabrica' ? 'page' : undefined}>
+            <Tv size={18} />Painel da fábrica
+          </a>
+          <a href="#/comparar" aria-current={route.kind === 'comparar' ? 'page' : undefined}>
+            <BarChart3 size={18} />Comparar
+          </a>
+          {staff && (
+            <a href="#/auvo" aria-current={route.kind === 'auvo' ? 'page' : undefined}>
+              <Wrench size={18} />Auvo
+            </a>
+          )}
+          {route.kind === 'm' && current && (
+            <>
+              <span className="nav-group">{current.machine_name}</span>
+              {pages.map((p) => (
+                <a key={p.id} href={machineHref(route.id, p.id)} aria-current={page?.id === p.id ? 'page' : undefined}>
+                  {p.icon}{p.label}
+                  {p.id === 'alarmes' && activeCount > 0 && <span className="count" aria-label={`${activeCount} ativos`}>{activeCount}</span>}
+                </a>
+              ))}
+            </>
+          )}
+          {me.role === 'mae' && (
+            <>
+              <span className="nav-group">Administração</span>
+              {ADMIN_PAGES.map((p) => (
+                <a key={p.id} href={`#/${p.id}`} aria-current={route.kind === p.id ? 'page' : undefined}>{p.icon}{p.label}</a>
+              ))}
+            </>
+          )}
         </div>
         <div className="rail-foot">
+          <div className="who">
+            <strong>{me.name}</strong>
+            <span>{ROLE_LABEL[me.role]}{me.role === 'cliente' && me.client_name ? ` · ${me.client_name}` : ''}</span>
+          </div>
+          <a className="foot-link" href="#/conta" aria-current={route.kind === 'conta' ? 'page' : undefined}><UserCog size={15} aria-hidden="true" />Minha conta</a>
+          <button onClick={onLogout}><LogOut size={15} aria-hidden="true" />Sair</button>
           <button onClick={() => setChoice(THEME_NEXT[choice])} title="Trocar tema">
             {choice === 'dark' ? <Moon size={15} /> : choice === 'light' ? <Sun size={15} /> : <SunMoon size={15} />}
             {THEME_TEXT[choice]}
           </button>
-          <span>
-            {info?.vnc_control
-              ? 'Dados só leitura. Operar a tela exige a senha de operação, um operador por vez.'
-              : 'Somente leitura: este painel nunca altera a máquina.'}
-          </span>
+          <span>Somente leitura: os dados nunca alteram a máquina.</span>
         </div>
       </nav>
 
       <main className="main">
-        <header className="machine-bar">
-          <h1>{noMachine ? 'Nenhuma máquina aberta' : (info?.machine_name ?? 'Injetora')}</h1>
-          {!noMachine && <StateBadge state={status?.state ?? 'offline'} />}
-          {info?.simulate && !noMachine && <span className="sim-flag">Dados simulados</span>}
-          {machines && machines.machines.length > 0 && (
-            <label className="picker">
-              <span>Máquina</span>
-              <select
-                value={machines.active_id ?? ''}
-                onChange={(e) => switchTo(Number(e.target.value))}
-                aria-label="Máquina aberta"
-              >
-                {machines.active_id === null && <option value="" disabled>Escolha uma máquina</option>}
-                {machines.machines.map((m) => <option key={m.id} value={m.id}>{m.name} · {m.client}</option>)}
-              </select>
-            </label>
-          )}
-          <span className="spacer" />
-          {!noMachine && (
-            <div className="meta">
-              <span>Última leitura <b>{ago(status?.last_ok ?? null, now)}</b></span>
-              <span>{info?.kind === 'ads' ? 'Controlador' : 'Gateway'} <b>{info?.opcua_url.replace(/^(opc\.tcp|ads):\/\//, '') ?? '—'}</b></span>
-              <span>Variáveis <b>{status?.tag_count ?? '—'}</b></span>
+        {route.kind === 'maquinas' && <MachinesPage me={me} />}
+        {route.kind === 'moldes' && <MoldsPage me={me} />}
+        {route.kind === 'ordens' && <OrdersPage />}
+        {route.kind === 'auvo' && staff && <AuvoPage />}
+        {route.kind === 'comparar' && <ComparePage tokens={tokens} staff={staff} />}
+        {route.kind === 'fabrica' && <FactoryPanel />}
+
+        {route.kind === 'conta' && <MyAccountPage me={me} />}
+        {me.role === 'mae' && route.kind === 'clientes' && <ClientsPage />}
+        {me.role === 'mae' && route.kind === 'usuarios' && <UsersPage me={me} />}
+        {me.role === 'mae' && route.kind === 'registros' && <AuditPage />}
+
+        {route.kind === 'm' && notFound && (
+          <div className="stack">
+            <div className="banner error" role="alert">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <p>Máquina não encontrada.</p>
             </div>
-          )}
-        </header>
+            <p><a className="btn" href="#/maquinas"><ArrowLeft size={14} aria-hidden="true" />Voltar para Máquinas</a></p>
+          </div>
+        )}
 
-        {switchError && (
-          <div className="banner error" role="alert">
-            <AlertTriangle size={18} aria-hidden="true" />
-            <p>Não consegui trocar de máquina. {switchError}</p>
-          </div>
-        )}
-        {changedNotice && (
-          <div className="banner info" role="status">
-            <Server size={18} aria-hidden="true" />
-            <p>{changedNotice}</p>
-          </div>
-        )}
-        {mgrDown && (
-          <div className="banner error" role="alert">
-            <AlertTriangle size={18} aria-hidden="true" />
-            <p>O servidor do monitor não respondeu. Confira se o backend está rodando (veja o README) e recarregue a página.</p>
-          </div>
-        )}
-        {noMachine && currentId === 'maquinas' && (
-          <div className="banner" role="status">
-            <AlertTriangle size={18} aria-hidden="true" />
-            <p>Nenhuma máquina aberta. Cadastre uma ou abra uma já cadastrada para ver os dados.</p>
-          </div>
-        )}
-        {!mgrDown && !noMachine && status && !status.connected && (
-          <div className="banner" role="alert">
-            <AlertTriangle size={18} aria-hidden="true" />
-            <p>
-              Sem conexão com {info?.kind === 'ads' ? 'o controlador' : 'o gateway'}. O monitor tenta de novo a cada 5 s.
-              {status.last_error && <> Último erro: <span className="muted">{status.last_error}</span>.</>}
-              {' '}Confira a rede e o endereço da máquina em Máquinas.
-            </p>
-          </div>
-        )}
-        {!linked && !mgrDown && !noMachine && <p className="muted small">Reconectando ao fluxo ao vivo…</p>}
+        {route.kind === 'm' && !notFound && (
+          <>
+            <header className="machine-bar">
+              <h1>{current?.machine_name ?? 'Carregando…'}</h1>
+              {current && status && <StateBadge state={status.state} />}
+              {current?.simulate && <span className="sim-flag">Dados simulados</span>}
+              {current?.client && <span className="muted">{current.client}</span>}
+              <span className="spacer" />
+              {current && (
+                <div className="meta">
+                  <span>Última leitura <b>{ago(status?.last_ok ?? null, now)}</b></span>
+                  {current.opcua_url && (
+                    <span>{current.kind === 'ads' ? 'Controlador' : 'Gateway'} <b>{current.opcua_url.replace(/^(opc\.tcp|ads):\/\//, '')}</b></span>
+                  )}
+                  <span>Variáveis <b>{status?.tag_count ?? '—'}</b></span>
+                </div>
+              )}
+              {staff && (
+                <button className={asClient ? 'btn primary' : 'btn'} onClick={() => setAsClient((v) => !v)} aria-pressed={asClient}>
+                  {asClient ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                  {asClient ? 'Voltar à visão da equipe' : 'Ver como o cliente'}
+                </button>
+              )}
+            </header>
 
-        {currentId === 'maquinas'
-          ? <MachinesPage onOpened={opened} onChanged={() => { reloadMachines(); reloadInfo() }} />
-          : currentId === 'moldes' ? <MoldsPage />
-          : currentId === 'ordens' ? <OrdersPage />
-          : currentId === 'auvo' ? <AuvoPage />
-          : currentId === 'comparar' ? <ComparePage tokens={tokens} />
-          : info ? current.render({ info, live, tokens, now }) : !infoError && <p className="muted">Carregando…</p>}
+            {viewAsClient && (
+              <div className="banner info" role="status">
+                <Eye size={18} aria-hidden="true" />
+                <p>Você está vendo esta máquina como o cliente vê: sem IP, portas e erros de conexão, e a tela ao vivo só visualizando.</p>
+              </div>
+            )}
+            {info.error && !current && info.status !== 404 && (
+              <div className="banner error" role="alert">
+                <AlertTriangle size={18} aria-hidden="true" />
+                <p>O servidor do Monitor não respondeu. Recarregue a página em instantes.</p>
+              </div>
+            )}
+            {current && status && !status.connected && (
+              <div className="banner" role="alert">
+                <AlertTriangle size={18} aria-hidden="true" />
+                <p>
+                  Sem conexão com {current.kind === 'ads' ? 'o controlador' : 'a máquina'}. O Monitor tenta de novo sozinho.
+                  {staff && !viewAsClient && status.last_error && <> Último erro: <span className="muted">{status.last_error.replace(/\.+$/, '')}</span>.</>}
+                </p>
+              </div>
+            )}
+            {current && !linked && <p className="muted small">Reconectando ao fluxo ao vivo…</p>}
+
+            {current && page ? page.render({ info: current, live, tokens, now, api, asClient: viewAsClient, me }) : !info.error && <p className="muted">Carregando…</p>}
+          </>
+        )}
       </main>
     </div>
   )

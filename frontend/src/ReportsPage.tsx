@@ -14,10 +14,10 @@ const REPORTS: { kind: string; title: string; what: string }[] = [
   { kind: 'alarmes', title: 'Alarmes', what: 'Alarmes com início, fim e duração.' },
 ]
 
-/** Exportar relatórios da máquina aberta: completo (Excel/PDF) ou um por vez (CSV/Excel/PDF). */
-export function ReportsPage({ machineName }: { machineName: string }) {
+/** Exportar relatórios desta máquina: completo (Excel/PDF) ou um por vez (CSV/Excel/PDF). */
+export function ReportsPage({ machineName, api }: { machineName: string; api: (path: string) => string }) {
   const [hours, setHours] = useState(24)
-  const url = (kind: string, format: string) => `/api/export?kind=${kind}&format=${format}&hours=${hours}`
+  const url = (kind: string, format: string) => api(`/export?kind=${kind}&format=${format}&hours=${hours}`)
   const link = (kind: string, format: 'csv' | 'xlsx' | 'pdf', label: string, primary = false) => (
     <a className={primary ? 'btn primary' : 'btn'} href={url(kind, format)} download>
       {format === 'pdf' ? <FileText size={14} aria-hidden="true" /> : format === 'xlsx' ? <FileSpreadsheet size={14} aria-hidden="true" /> : <FileDown size={14} aria-hidden="true" />}

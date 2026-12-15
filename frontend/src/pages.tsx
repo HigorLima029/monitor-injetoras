@@ -2,12 +2,12 @@ import { AlertTriangle, Gauge, Package, SlidersHorizontal, Timer } from 'lucide-
 import { useMemo, useState } from 'react'
 import type { Alarms, History, Info, Live, Order, Production, TagRow } from './api'
 import { num, usePoll } from './api'
+import { OeeCard, OeeTable } from './OeeCard'
+import { OrderProgress } from './OrdersPage'
+import { PeripheralCards } from './PeripheralCards'
 import { BucketBars, mergeSeries, TrendChart } from './components/charts'
 import { AlarmList, Barrel, CycleBreakdown, RangePicker, Tile } from './components/widgets'
 import { dateTime, duration, fmt, fmtValue } from './format'
-import { OrderProgress } from './OrdersPage'
-import { OeeCard, OeeTable } from './OeeCard'
-import { PeripheralCards } from './PeripheralCards'
 import type { Tokens } from './theme'
 
 export interface PageProps {
@@ -15,14 +15,16 @@ export interface PageProps {
   live: Live | null
   tokens: Tokens
   now: number
+  /** Endereço de uma rota desta máquina: api('/history?...') vira /api/machines/<id>/history?... */
+  api: (path: string) => string
 }
 
 function rangeText(minutes: number) {
   return minutes >= 1440 ? `${minutes / 1440} ${minutes === 1440 ? 'dia' : 'dias'}` : `${minutes / 60} h`
 }
 
-function useHistory(tags: string[], minutes: number) {
-  const url = `/api/history?tags=${encodeURIComponent(tags.join(','))}&minutes=${minutes}`
+function useHistory(api: PageProps['api'], tags: string[], minutes: number) {
+  const url = api(`/history?tags=${encodeURIComponent(tags.join(','))}&minutes=${minutes}`)
   return usePoll<History>(url, minutes > 480 ? 60000 : 15000).data
 }
 
@@ -35,12 +37,12 @@ function scrapPct(prod: Production | null) {
 }
 
 /* ---- Visão geral --------------------------------------------------------- */
-export function Overview({ info, live, tokens }: PageProps) {
-  const prod = usePoll<Production>('/api/production?hours=8', 30000).data
-  const alarms = usePoll<Alarms>('/api/alarms?hours=24', 15000).data
-  const order = usePoll<{ orders: Order[] }>(info.machine_id ? `/api/orders?machine_id=${info.machine_id}` : null, 15000).data?.orders
+export function Overview({ info, live, tokens, api }: PageProps) {
+  const prod = usePoll<Production>(api('/production?hours=8'), 30000).data
+  const alarms = usePoll<Alarms>(api('/alarms?hours=24'), 15000).data
+  const order = usePoll<{ orders: Order[] }>(`/api/orders?machine_id=${info.machine_id}`, 15000).data?.orders
     .find((o) => o.status === 'andamento' || o.status === 'pausada')
-  const hist = useHistory(['CycleMonitor'], 480)
+  const hist = useHistory(api, ['CycleMonitor'], 480)
   const v = live?.values ?? {}
   const active = live?.status.active_alarms.length ?? 0
   const scrap = scrapPct(prod)
@@ -56,13 +58,13 @@ export function Overview({ info, live, tokens }: PageProps) {
           <div className="panel-head">
             <h3>Ordem {order.code}{order.product && ` · ${order.product}`}</h3>
             {order.status === 'pausada' && <span className="chip warn">Pausada</span>}
-            <span className="spacer" /><a className="btn link" href="#ordens">Ver ordens</a>
+            <span className="spacer" /><a className="btn link" href="#/ordens">Ver ordens</a>
           </div>
           <OrderProgress o={order} />
         </section>
       )}
-      <OeeCard />
-      <PeripheralCards machineName={info.machine_name ?? 'máquina aberta'} />
+      <OeeCard api={api} />
+      <PeripheralCards machineName={info.machine_name} api={api} />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
           value={fmt(prod?.produced ?? null, 0)}
@@ -117,10 +119,10 @@ export function Overview({ info, live, tokens }: PageProps) {
 }
 
 /* ---- Temperaturas -------------------------------------------------------- */
-export function Temperatures({ info, live, tokens }: PageProps) {
+export function Temperatures({ info, live, tokens, api }: PageProps) {
   const [minutes, setMinutes] = useState(60)
   const tags = useMemo(() => info.zones.flatMap((z) => [z.actual, z.setpoint]).concat(['TempOilNow', 'TempOil']), [info])
-  const hist = useHistory(tags, minutes)
+  const hist = useHistory(api, tags, minutes)
   const v = live?.values ?? {}
 
   return (
@@ -180,10 +182,10 @@ export function Temperatures({ info, live, tokens }: PageProps) {
 }
 
 /* ---- Produção ------------------------------------------------------------ */
-export function ProductionPage({ live, tokens }: PageProps) {
+export function ProductionPage({ info, live, tokens, api }: PageProps) {
   const [minutes, setMinutes] = useState(480)
-  const prod = usePoll<Production>(`/api/production?hours=${minutes / 60}`, 30000).data
-  const hist = useHistory(['CycleMonitor', 'InjectMaxPress', 'InjectEndLastPos'], minutes)
+  const prod = usePoll<Production>(api(`/production?hours=${minutes / 60}`), 30000).data
+  const hist = useHistory(api, ['CycleMonitor', 'InjectMaxPress', 'InjectEndLastPos'], minutes)
   const v = live?.values ?? {}
   const target = num(v.TargetProductionCount)
   const count = num(v.ProductionCount)
@@ -244,15 +246,15 @@ export function ProductionPage({ live, tokens }: PageProps) {
             lines={[{ key: 'InjectEndLastPos', label: 'Colchão', color: tokens['series-1'] }]} />
         </section>
       </div>
-      <OeeTable />
+      <OeeTable api={api} machineId={info.machine_id} />
     </div>
   )
 }
 
 /* ---- Alarmes ------------------------------------------------------------- */
-export function AlarmsPage({ now }: PageProps) {
+export function AlarmsPage({ now, api }: PageProps) {
   const [minutes, setMinutes] = useState(1440)
-  const alarms = usePoll<Alarms>(`/api/alarms?hours=${minutes / 60}`, 10000).data
+  const alarms = usePoll<Alarms>(api(`/alarms?hours=${minutes / 60}`), 10000).data
   const events = alarms?.events ?? []
   const ranking = useMemo(() => {
     const m = new Map<string, { label: string; n: number; secs: number }>()
@@ -332,10 +334,10 @@ export function AlarmsPage({ now }: PageProps) {
 }
 
 /* ---- Variáveis ----------------------------------------------------------- */
-export function Variables(_: PageProps) {
+export function Variables({ api }: PageProps) {
   const [q, setQ] = useState('')
   const [nonZero, setNonZero] = useState(false)
-  const data = usePoll<{ total: number; rows: TagRow[] }>(`/api/tags?q=${encodeURIComponent(q)}`, 10000).data
+  const data = usePoll<{ total: number; rows: TagRow[] }>(api(`/tags?q=${encodeURIComponent(q)}`), 10000).data
   const rows = (data?.rows ?? []).filter((r) => !nonZero || (r.value !== 0 && r.value !== null && r.value !== ''))
 
   return (

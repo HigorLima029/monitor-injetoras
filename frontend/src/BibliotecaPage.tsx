@@ -33,9 +33,11 @@ function StatusChip({ it }: { it: LibItem }) {
 }
 
 /** Manuais e vídeos do painel da máquina aberta (+ gerais). Só arquivos: nada vai para a máquina. */
-export function BibliotecaPage({ painel, machineName }: { painel?: string; machineName?: string }) {
+/** Manuais e vídeos do painel desta máquina (e os gerais). Ver e assistir: todos. Mudar: só a equipe. */
+export function BibliotecaPage({ machineId, painel, machineName }: { machineId: number; painel?: string; machineName?: string }) {
   const [filtro, setFiltro] = useState<string>(painel ?? '')
-  const url = `/api/biblioteca${filtro ? `?familia=${filtro}` : ''}`
+  const base = `#/m/${machineId}/biblioteca`
+  const url = `/api/biblioteca?machine_id=${machineId}${filtro ? `&familia=${filtro}` : ''}`
   const [rapido, setRapido] = useState(false)
   const { data, error, reload } = usePoll<LibList>(url, rapido ? 4000 : 30000)
   const pendente = !!data?.itens.some((i) => i.status === 'aguardando' || i.status === 'transcrevendo')
@@ -50,10 +52,11 @@ export function BibliotecaPage({ painel, machineName }: { painel?: string; machi
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
-  const abrir = (it: LibItem) => { setAberto({ f: it.familia, i: it.id }); window.history.replaceState(null, '', `#biblioteca?f=${it.familia}&i=${encodeURIComponent(it.id)}`) }
-  const fechar = () => { setAberto(null); window.history.replaceState(null, '', '#biblioteca') }
+  const abrir = (it: LibItem) => { setAberto({ f: it.familia, i: it.id }); window.history.replaceState(null, '', `${base}?f=${it.familia}&i=${encodeURIComponent(it.id)}`) }
+  const fechar = () => { setAberto(null); window.history.replaceState(null, '', base) }
 
   const [envio, setEnvio] = useState(false)
+  const podeEditar = !!data?.pode_editar
   const nomePainel = (f?: string | null) => (f && data?.familias[f]) || f || ''
 
   return (
@@ -75,24 +78,24 @@ export function BibliotecaPage({ painel, machineName }: { painel?: string; machi
             {data && Object.entries(data.familias).filter(([k]) => k !== painel).map(([k, v]) => <option key={k} value={k}>{k === 'geral' ? 'Só os gerais' : `Painel ${v} + gerais`}</option>)}
           </select>
         </label>
-        <button className="btn primary" onClick={() => setEnvio(true)} aria-expanded={envio}><Upload size={16} aria-hidden="true" />Enviar arquivo</button>
+        {podeEditar && <button className="btn primary" onClick={() => setEnvio(true)} aria-expanded={envio}><Upload size={16} aria-hidden="true" />Enviar arquivo</button>}
       </div>
 
       {error && !data && <div className="banner error" role="alert"><AlertTriangle size={18} aria-hidden="true" /><p>Não consegui carregar a biblioteca. {error}</p></div>}
-      {data && !data.transcreve && (
+      {data && !data.transcreve && podeEditar && (
         <div className="banner" role="status"><AlertTriangle size={18} aria-hidden="true" />
           <p>Sem chave do Groq ou da OpenAI no <code>.env</code>, os vídeos ficam para assistir, mas a Senhora Chen não consegue transcrevê-los. Dá para enviar a legenda (.srt) à mão.</p>
         </div>
       )}
 
-      {envio && data && (
+      {envio && data && podeEditar && (
         <EnvioForm familias={data.familias} padrao={filtro || painel || 'geral'} maxMb={data.max_mb}
           onClose={() => setEnvio(false)}
           onSent={(it) => { setEnvio(false); reload(); abrir(it) }} />
       )}
 
       {aberto && <Visualizador key={`${aberto.f}/${aberto.i}`} familia={aberto.f} id={aberto.i} inicio={aberto.t}
-        familias={data?.familias ?? {}} onClose={fechar} onChanged={reload}
+        familias={data?.familias ?? {}} podeEditar={podeEditar} onClose={fechar} onChanged={reload}
         onMoved={(it) => { reload(); setAberto({ f: it.familia, i: it.id }) }} />}
 
       <section className="panel" aria-label="Arquivos">
@@ -100,8 +103,10 @@ export function BibliotecaPage({ painel, machineName }: { painel?: string; machi
         {data && data.itens.length === 0 && (
           <div className="lib-vazio">
             <p><b>Nenhum manual ou vídeo{filtro && filtro !== 'geral' ? ` do painel ${nomePainel(filtro)}` : ''} ainda.</b></p>
-            <p className="muted">Envie os vídeos de treinamento e os manuais deste painel. Eles ficam aqui para assistir e baixar, e a Senhora Chen passa a usá-los nas respostas.</p>
-            <button className="btn primary" onClick={() => setEnvio(true)}><Upload size={16} aria-hidden="true" />Enviar o primeiro arquivo</button>
+            {podeEditar ? <>
+              <p className="muted">Envie os vídeos de treinamento e os manuais deste painel. Eles ficam aqui para assistir e baixar, e a Senhora Chen passa a usá-los nas respostas.</p>
+              <button className="btn primary" onClick={() => setEnvio(true)}><Upload size={16} aria-hidden="true" />Enviar o primeiro arquivo</button>
+            </> : <p className="muted">Quando a equipe Chen Hsong colocar manuais e vídeos deste painel, eles aparecem aqui.</p>}
           </div>
         )}
         {data && data.itens.length > 0 && (
@@ -187,8 +192,8 @@ function EnvioForm({ familias, padrao, maxMb, onClose, onSent }: {
   )
 }
 
-function Visualizador({ familia, id, inicio, familias, onClose, onChanged, onMoved }: {
-  familia: string; id: string; inicio?: number; familias: Record<string, string>
+function Visualizador({ familia, id, inicio, familias, podeEditar, onClose, onChanged, onMoved }: {
+  familia: string; id: string; inicio?: number; familias: Record<string, string>; podeEditar: boolean
   onClose: () => void; onChanged: () => void; onMoved: (it: LibItem) => void
 }) {
   const [it, setIt] = useState<LibItem | null>(null)
@@ -239,7 +244,7 @@ function Visualizador({ familia, id, inicio, familias, onClose, onChanged, onMov
         <span className="muted small">{it.familia_nome}</span>
         <span className="right form-actions">
           <a className="btn" href={libFileUrl(it, true)}><Download size={14} aria-hidden="true" />Baixar</a>
-          <button className="btn" onClick={() => setEditando((v) => !v)} aria-expanded={editando}><Pencil size={14} aria-hidden="true" />Editar</button>
+          {podeEditar && <button className="btn" onClick={() => setEditando((v) => !v)} aria-expanded={editando}><Pencil size={14} aria-hidden="true" />Editar</button>}
           <button className="btn icon" onClick={onClose} aria-label="Fechar"><X size={15} aria-hidden="true" /></button>
         </span>
       </div>
@@ -266,7 +271,7 @@ function Visualizador({ familia, id, inicio, familias, onClose, onChanged, onMov
               )}
             </div>
             {pend && <p className="muted small"><Loader2 size={13} className="spin" aria-hidden="true" /> A Senhora Chen está assistindo ao vídeo. Leva uns segundos por minuto de vídeo.</p>}
-            {it.status === 'sem_transcricao' && (
+            {it.status === 'sem_transcricao' && podeEditar && (
               <div className="lib-sem">
                 <p className="small">{it.erro || 'Não consegui transcrever este vídeo.'}</p>
                 <div className="form-actions">
@@ -304,12 +309,12 @@ function Visualizador({ familia, id, inicio, familias, onClose, onChanged, onMov
       <div className="lib-foot">
         <span className="muted small">Enviado em {new Date(it.enviado_em * 1000).toLocaleDateString('pt-BR')} · {it.nome_original}</span>
         <span className="spacer" />
-        {confirmDel ? (
+        {podeEditar && (confirmDel ? (
           <span className="confirm">
             <button className="btn danger" onClick={remover}>Apagar “{it.titulo}”</button>
             <button className="btn" onClick={() => setConfirmDel(false)}>Cancelar</button>
           </span>
-        ) : <button className="btn" onClick={() => setConfirmDel(true)}><Trash2 size={14} aria-hidden="true" />Apagar</button>}
+        ) : <button className="btn" onClick={() => setConfirmDel(true)}><Trash2 size={14} aria-hidden="true" />Apagar</button>)}
       </div>
     </section>
   )

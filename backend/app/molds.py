@@ -1,5 +1,8 @@
 """Cadastro de moldes e histórico de troca de molde por máquina.
 
+Cada cliente tem o seu catálogo (`client_id`; None = sem cliente, só a equipe vê): o código do
+molde é único dentro de cada cliente, e o molde só monta em máquina do mesmo cliente.
+
 O contador da máquina conta ciclos (injeções). As peças são ciclos x cavidades ativas do
 molde que está montado *naquele momento*, por isso a troca de molde fica registrada: cada
 montagem guarda uma cópia do molde (código, nome, cavidades) do jeito que estava ao montar.
@@ -14,12 +17,13 @@ MAX_CAVITIES = 512
 MOLD_SCHEMA = """
 CREATE TABLE IF NOT EXISTS molds (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    code TEXT NOT NULL UNIQUE,
+    code TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
     cavities INTEGER NOT NULL DEFAULT 1,
     active_cavities INTEGER NOT NULL DEFAULT 1,
     notes TEXT NOT NULL DEFAULT '',
-    std_cycle REAL
+    std_cycle REAL,
+    client_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS mold_mounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,12 +49,14 @@ class Mold:
     active_cavities: int | None = None  # None = todas as cavidades
     notes: str = ""
     std_cycle: float | None = None  # ciclo padrão (s) que o molde deveria fazer — base do desempenho/OEE
+    client_id: int | None = None  # dono do molde; None = sem cliente (só a equipe vê)
 
     def public(self) -> dict:
         return asdict(self)
 
 
-_MOLD_FIELDS = ("code", "name", "cavities", "active_cavities", "notes", "std_cycle")
+_MOLD_FIELDS = ("code", "name", "cavities", "active_cavities", "notes", "std_cycle", "client_id")
+_DUP = "já existe um molde com o código {} neste cliente"
 
 
 def _int(v, nome: str) -> int:
@@ -88,14 +94,39 @@ class MoldMixin:
     """Métodos de moldes para o MachineStore (mesma conexão e mesma trava)."""
 
     _MOUNT_COLS = "id, machine_id, mold_id, mold_code, mold_name, active_cavities, mounted_at, removed_at, std_cycle"
-    _MOLD_COLS = "id, code, name, cavities, active_cavities, notes, std_cycle"
+    _MOLD_COLS = "id, code, name, cavities, active_cavities, notes, std_cycle, client_id"
+
+    def _migrate_molds(self) -> None:
+        """Banco antigo (código único no Monitor inteiro, sem cliente): refaz a tabela com o
+        código único por cliente. Depois, molde sem cliente montado em máquina de cliente passa
+        a ser desse cliente. Seguro de repetir a cada abertura."""
+        with self._lock, self._conn:
+            ddl = self._conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='molds'").fetchone()[0]
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(molds)")}
+            if "UNIQUE" in ddl.upper() or "client_id" not in cols:
+                keep = "id, code, name, cavities, active_cavities, notes, std_cycle"
+                self._conn.execute("ALTER TABLE molds RENAME TO molds_old")
+                self._conn.execute(MOLD_SCHEMA.split(";")[0])  # CREATE TABLE molds (novo)
+                self._conn.execute(f"INSERT INTO molds({keep}) SELECT {keep} FROM molds_old")
+                self._conn.execute("DROP TABLE molds_old")
+            self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_molds_client_code "
+                               "ON molds(IFNULL(client_id, 0), code)")
+            self._conn.execute(
+                "UPDATE molds SET client_id = (SELECT m.client_id FROM mold_mounts mm "
+                "JOIN machines m ON m.id = mm.machine_id "
+                "WHERE mm.mold_id = molds.id AND mm.removed_at IS NULL AND m.client_id IS NOT NULL) "
+                "WHERE client_id IS NULL AND EXISTS (SELECT 1 FROM mold_mounts mm "
+                "JOIN machines m ON m.id = mm.machine_id "
+                "WHERE mm.mold_id = molds.id AND mm.removed_at IS NULL AND m.client_id IS NOT NULL)")
 
     # ---- moldes ---------------------------------------------------------
-    def list_molds(self) -> list[Mold]:
+    def list_molds(self, client_id: int | None = None) -> list[Mold]:
+        """Todos (equipe) ou só os de um cliente."""
+        sql, args = f"SELECT {self._MOLD_COLS} FROM molds", []
+        if client_id is not None:
+            sql, args = sql + " WHERE client_id=?", [client_id]
         with self._lock:
-            rows = self._conn.execute(
-                f"SELECT {self._MOLD_COLS} FROM molds ORDER BY code"
-            ).fetchall()
+            rows = self._conn.execute(sql + " ORDER BY code, id", args).fetchall()
         return [Mold(*r) for r in rows]
 
     def get_mold(self, id: int) -> Mold | None:
@@ -110,12 +141,13 @@ class MoldMixin:
         try:
             with self._lock, self._conn:
                 cur = self._conn.execute(
-                    "INSERT INTO molds(code, name, cavities, active_cavities, notes, std_cycle) VALUES (?,?,?,?,?,?)",
-                    (m.code, m.name, m.cavities, m.active_cavities, m.notes or "", m.std_cycle),
+                    "INSERT INTO molds(code, name, cavities, active_cavities, notes, std_cycle, client_id) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (m.code, m.name, m.cavities, m.active_cavities, m.notes or "", m.std_cycle, m.client_id),
                 )
         except Exception as exc:
             if "UNIQUE" in str(exc):
-                raise ValueError(f"já existe um molde com o código {m.code}") from exc
+                raise ValueError(_DUP.format(m.code)) from exc
             raise
         return self.get_mold(cur.lastrowid)
 
@@ -130,12 +162,14 @@ class MoldMixin:
         try:
             with self._lock, self._conn:
                 self._conn.execute(
-                    "UPDATE molds SET code=?, name=?, cavities=?, active_cavities=?, notes=?, std_cycle=? WHERE id=?",
-                    (new.code, new.name, new.cavities, new.active_cavities, new.notes or "", new.std_cycle, id),
+                    "UPDATE molds SET code=?, name=?, cavities=?, active_cavities=?, notes=?, std_cycle=?, "
+                    "client_id=? WHERE id=?",
+                    (new.code, new.name, new.cavities, new.active_cavities, new.notes or "", new.std_cycle,
+                     new.client_id, id),
                 )
         except Exception as exc:
             if "UNIQUE" in str(exc):
-                raise ValueError(f"já existe um molde com o código {new.code}") from exc
+                raise ValueError(_DUP.format(new.code)) from exc
             raise
         # Molde montado mudou de cavidades ativas (ex.: cavidade tampada): fecha a montagem e
         # abre outra, para o histórico mostrar a partir de quando valeu o número novo.
@@ -196,6 +230,8 @@ class MoldMixin:
             mold = self.get_mold(mold_id)
             if mold is None:
                 raise ValueError("molde não encontrado")
+            if mold.client_id != self.get(machine_id).client_id:
+                raise ValueError("o molde é de outro cliente: monte um molde do cliente desta máquina")
             for other in self._machines_with_mold(mold_id):
                 if other != machine_id:
                     raise ValueError("esse molde já está montado em outra máquina")

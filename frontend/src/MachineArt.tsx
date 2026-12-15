@@ -29,8 +29,8 @@ export function GenericMachine() {
   )
 }
 
-/** Imagem da máquina (render oficial ou foto) com botões para trocar e remover. */
-export function MachineArt({ m, onChanged }: { m: Machine; onChanged: () => void }) {
+/** Imagem da máquina (render oficial ou foto); só a conta mãe (`canEdit`) troca e remove. */
+export function MachineArt({ m, onChanged, canEdit = false }: { m: Machine; onChanged: () => void; canEdit?: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -61,7 +61,7 @@ export function MachineArt({ m, onChanged }: { m: Machine; onChanged: () => void
       {hasImage
         ? <img src={`/api/machines/${m.id}/image?v=${m.image_v}`} alt={`Imagem da máquina ${m.name}`} onError={() => setBroken(true)} />
         : <GenericMachine />}
-      <div className="machine-art-tools">
+      {canEdit && <div className="machine-art-tools">
         <button type="button" className="btn icon" disabled={busy} onClick={() => input.current?.click()}
           aria-label={hasImage ? `Trocar imagem de ${m.name}` : `Colocar imagem em ${m.name}`} title={hasImage ? 'Trocar imagem' : 'Colocar imagem (PNG, JPG ou WebP)'}>
           <ImagePlus size={15} aria-hidden="true" />
@@ -72,7 +72,7 @@ export function MachineArt({ m, onChanged }: { m: Machine; onChanged: () => void
             <Trash2 size={15} aria-hidden="true" />
           </button>
         )}
-      </div>
+      </div>}
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => pick(e.target.files?.[0])} />
       {err && <p className="machine-art-err" role="alert">{err}</p>}
     </div>

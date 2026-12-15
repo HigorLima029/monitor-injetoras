@@ -1,15 +1,14 @@
 import { AlertTriangle, Expand, Minimize } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { num, usePoll } from './api'
-import type { Alarms, Live, Machine, MachineList, Oee, Order, PeripheralLive } from './api'
+import { usePoll } from './api'
 import { duration, fmt } from './format'
 import { GenericMachine } from './MachineArt'
-import { ACAO_TEXT } from './PeripheralCards'
+import { machineHref } from './routes'
 
 /**
  * Painel da fábrica: tela para deixar numa TV, no estilo dos painéis do iChen.
- * Tudo se atualiza sozinho. Os números de produção, OEE e alarmes são da máquina aberta
- * (é a que o Monitor está lendo); as outras aparecem com estado online/offline.
+ * Tudo se atualiza sozinho. Mostra todas as máquinas que a pessoa vê (cliente: só as dele),
+ * com os números de hoje de cada uma, os totais da fábrica e os alarmes das últimas 24 h.
  */
 type Estado = 'produzindo' | 'parada' | 'alarme' | 'offline' | 'online' | 'desconhecido'
 const ESTADO_TXT: Record<Estado, string> = {
@@ -17,12 +16,22 @@ const ESTADO_TXT: Record<Estado, string> = {
   online: 'Online', desconhecido: 'Sem verificação',
 }
 
-function estadoDe(m: Machine, activeId: number | null, live: Live | null): Estado {
-  if (m.id === activeId && live) return live.status.connected ? live.status.state : 'offline'
-  const st = m.status
-  if (st?.online === true && st.state) return st.state as Estado  // simulada em segundo plano (demo)
-  if (st?.online === true) return 'online'
-  if (st?.online === false) return 'offline'
+interface FactoryOrder { code: string; product: string; planned: number; produced: number; status: string; progress: number }
+interface FactoryMachine {
+  id: number; name: string; client: string; pieces: number; bad: number; oee: number | null; coverage: number
+  avg_cycle: number | null; mold: string | null; state: string | null; online: boolean | null
+  image_v: number | null; order: FactoryOrder | null
+}
+interface FactoryAlarm { machine_id: number; machine_name: string; label: string; started: number; ended: number | null }
+interface Factory {
+  label: string; machines: FactoryMachine[]; alarms: FactoryAlarm[]
+  totals: { pieces: number; bad: number; cycles: number; run_seconds: number; unplanned_stop_seconds: number
+    availability: number | null; performance: number | null; quality: number | null; oee: number | null }
+}
+
+function estadoDe(m: FactoryMachine): Estado {
+  if (m.online === false) return 'offline'
+  if (m.online === true) return (m.state as Estado) || 'online'
   return 'desconhecido'
 }
 
@@ -63,20 +72,10 @@ function Relogio() {
   )
 }
 
-export function FactoryPanel({ live }: { live: Live | null }) {
+export function FactoryPanel() {
   const root = useRef<HTMLDivElement>(null)
   const [full, setFull] = useState(false)
-  const [period, setPeriod] = useState<'hoje' | 'atual'>('hoje')
-  const list = usePoll<MachineList>('/api/machines', 10000).data
-  const activeId = list?.active_id ?? null
-  const oee = usePoll<Oee>(`/api/oee?period=${period}`, 15000).data
-  const orders = usePoll<{ orders: Order[] }>(activeId ? `/api/orders?machine_id=${activeId}` : null, 15000).data?.orders
-  const alarms = usePoll<Alarms>('/api/alarms?hours=24', 15000).data
-  // números de hoje de todas as máquinas que têm histórico (no demo, todas) e as ordens de cada uma
-  const fleet = usePoll<{ machines: { id: number; pieces: number; oee: number | null; avg_cycle: number | null; coverage: number }[] }>(
-    '/api/compare?period=hoje', 30000).data?.machines ?? []
-  const allOrders = usePoll<{ orders: Order[] }>('/api/orders', 30000).data?.orders ?? []
-  const peris = usePoll<{ peripherals: PeripheralLive[] }>('/api/peripherals/live', 10000).data?.peripherals ?? []
+  const data = usePoll<Factory>('/api/factory', 15000).data
 
   useEffect(() => {
     const on = () => setFull(document.fullscreenElement === root.current)
@@ -88,15 +87,12 @@ export function FactoryPanel({ live }: { live: Live | null }) {
     else void root.current?.requestFullscreen?.()
   }
 
-  const machines = list?.machines ?? []
-  const estados = machines.map((m) => estadoDe(m, activeId, live))
+  const machines = data?.machines ?? []
+  const t = data?.totals
+  const estados = machines.map(estadoDe)
   const count = (e: Estado[]) => estados.filter((x) => e.includes(x)).length
-  const ordem = orders?.find((o) => o.status === 'andamento') ?? orders?.find((o) => o.status === 'pausada') ?? null
-  const v = live?.values ?? {}
-  const active = machines.find((m) => m.id === activeId)
-
-  const eventos = [...(alarms?.events ?? [])].sort((a, b) => (a.ended === null ? 0 : 1) - (b.ended === null ? 0 : 1) || b.started - a.started).slice(0, 8)
-  const periAlarmes = peris.filter((p) => p.state === 'alarme')
+  const metas = machines.filter((m) => m.order)
+  const meta = metas.reduce((n, m) => n + (m.order?.planned ?? 0), 0)
   const now = Date.now() / 1000
 
   return (
@@ -112,26 +108,26 @@ export function FactoryPanel({ live }: { live: Live | null }) {
         </div>
       </header>
 
-      {/* Produção do dia na máquina aberta */}
+      {/* Produção de hoje, somando as máquinas */}
       <section className="fp-row fp-output" aria-label="Produção">
         <div className="fp-box">
-          <span className="fp-label">Meta da ordem</span>
-          <strong className="fp-big">{ordem ? fmt(ordem.planned, 0) : '—'}</strong>
-          <span className="fp-note">{ordem ? `${ordem.code}${ordem.product ? ` · ${ordem.product}` : ''}` : 'sem ordem em andamento'}</span>
+          <span className="fp-label">Meta das ordens em andamento</span>
+          <strong className="fp-big">{metas.length ? fmt(meta, 0) : '—'}</strong>
+          <span className="fp-note">{metas.length ? `${metas.length} ${metas.length === 1 ? 'ordem' : 'ordens'}` : 'sem ordem em andamento'}</span>
         </div>
         <div className="fp-box center">
-          <span className="fp-label">Peças produzidas · {oee?.label?.toLowerCase() ?? 'hoje'}</span>
-          <Digits value={oee ? oee.pieces : null} />
-          <span className="fp-note">{active ? active.name : 'nenhuma máquina aberta'}</span>
+          <span className="fp-label">Peças produzidas · hoje</span>
+          <Digits value={t ? t.pieces : null} />
+          <span className="fp-note">{machines.length === 1 ? machines[0].name : `${machines.length} máquinas`}</span>
         </div>
         <div className="fp-box">
           <span className="fp-label">Refugo</span>
-          <strong className="fp-big">{oee ? fmt(oee.bad, 0) : '—'}</strong>
-          <span className="fp-note">{oee && oee.pieces > 0 ? `${fmt((oee.bad / oee.pieces) * 100, 1)}% das peças` : '—'}</span>
+          <strong className="fp-big">{t ? fmt(t.bad, 0) : '—'}</strong>
+          <span className="fp-note">{t && t.pieces > 0 ? `${fmt((t.bad / t.pieces) * 100, 1)}% das peças` : '—'}</span>
         </div>
       </section>
 
-      {/* Estado das máquinas */}
+      {/* Estado das máquinas agora */}
       <section className="fp-row fp-status" aria-label="Estado das máquinas">
         <div className="fp-total"><span>Total</span><b>{machines.length}</b></div>
         <div className="fp-st produzindo"><i /><span>Produzindo</span><b>{count(['produzindo'])}</b></div>
@@ -140,20 +136,17 @@ export function FactoryPanel({ live }: { live: Live | null }) {
         <div className="fp-st offline"><i /><span>Offline</span><b>{count(['offline', 'desconhecido'])}</b></div>
       </section>
 
-      {/* OEE */}
+      {/* OEE da fábrica hoje */}
       <section className="fp-row fp-oee" aria-label="Indicadores">
-        <div className="fp-periods" role="group" aria-label="Período">
-          <button className={period === 'hoje' ? 'on' : ''} onClick={() => setPeriod('hoje')} aria-pressed={period === 'hoje'}>Hoje</button>
-          <button className={period === 'atual' ? 'on' : ''} onClick={() => setPeriod('atual')} aria-pressed={period === 'atual'}>Turno</button>
-        </div>
-        <Ring label="Disponibilidade" value={oee?.availability ?? null} />
-        <Ring label="Desempenho" value={oee?.performance ?? null} />
-        <Ring label="Qualidade" value={oee?.quality ?? null} />
-        <Ring label="OEE" value={oee?.oee ?? null} main />
+        <div className="fp-periods" aria-hidden="true"><button className="on" tabIndex={-1}>Hoje</button></div>
+        <Ring label="Disponibilidade" value={t?.availability ?? null} />
+        <Ring label="Desempenho" value={t?.performance ?? null} />
+        <Ring label="Qualidade" value={t?.quality ?? null} />
+        <Ring label="OEE" value={t?.oee ?? null} main />
         <div className="fp-oee-note">
-          <span>Produzindo {oee ? duration(oee.run_seconds) : '—'}</span>
-          <span>Parada {oee ? duration(oee.unplanned_stop_seconds) : '—'}</span>
-          <span>{oee ? `${fmt(oee.cycles, 0)} ciclos` : '—'}</span>
+          <span>Produzindo {t ? duration(t.run_seconds) : '—'}</span>
+          <span>Parada {t ? duration(t.unplanned_stop_seconds) : '—'}</span>
+          <span>{t ? `${fmt(t.cycles, 0)} ciclos` : '—'}</span>
         </div>
       </section>
 
@@ -161,62 +154,46 @@ export function FactoryPanel({ live }: { live: Live | null }) {
       <section className="fp-cards" aria-label="Máquinas">
         {machines.map((m, i) => {
           const est = estados[i]
-          const isActive = m.id === activeId
-          const ordemM = isActive ? ordem
-            : allOrders.find((o) => o.machine_id === m.id && o.status === 'andamento')
-              ?? allOrders.find((o) => o.machine_id === m.id && o.status === 'pausada') ?? null
-          const hoje = fleet.find((f) => f.id === m.id && f.coverage > 0)
-          const prog = ordemM ? ordemM.progress : null // 0 a 100
-          const mp = isActive ? peris.filter((p) => p.machine_id === m.id) : []
+          const o = m.order
           return (
-            <article key={m.id} className={`fp-card ${est}`}>
+            <a key={m.id} className={`fp-card ${est}`} href={machineHref(m.id)}>
               <header><strong>{m.name}</strong><span className={`fp-badge ${est}`}>{ESTADO_TXT[est]}</span></header>
               <div className="fp-img">
                 {m.image_v ? <img src={`/api/machines/${m.id}/image?v=${m.image_v}`} alt="" /> : <GenericMachine />}
               </div>
-              {isActive ? (
+              {m.coverage > 0 || o ? (
                 <dl>
-                  <div><dt>Ordem</dt><dd>{ordem?.code ?? '—'}</dd></div>
-                  <div><dt>Produto</dt><dd>{ordem?.product || m.mold?.mold_name || '—'}</dd></div>
-                  <div><dt>Ciclo</dt><dd>{fmt(num(v.CycleMonitor), 1)} s</dd></div>
-                  <div><dt>Produzido</dt><dd>{ordem ? `${fmt(ordem.produced, 0)} / ${fmt(ordem.planned, 0)}` : '—'}</dd></div>
-                  {mp.map((p) => <div key={p.id}><dt>{p.name}</dt><dd className={`peri ${p.state}`}>{ACAO_TEXT[p.estado ?? ''] ?? p.estado ?? p.state}</dd></div>)}
-                </dl>
-              ) : hoje ? (
-                <dl>
-                  <div><dt>Ordem</dt><dd>{ordemM?.code ?? '—'}</dd></div>
-                  <div><dt>Produto</dt><dd>{ordemM?.product || m.mold?.mold_name || '—'}</dd></div>
-                  <div><dt>Peças hoje</dt><dd>{fmt(hoje.pieces, 0)}</dd></div>
-                  <div><dt>OEE hoje</dt><dd>{hoje.oee === null ? '—' : `${fmt(hoje.oee * 100, 1)}%`}</dd></div>
+                  <div><dt>Ordem</dt><dd>{o?.code ?? '—'}</dd></div>
+                  <div><dt>Produto</dt><dd>{o?.product || m.mold || '—'}</dd></div>
+                  <div><dt>Peças hoje</dt><dd>{fmt(m.pieces, 0)}</dd></div>
+                  <div><dt>OEE hoje</dt><dd>{m.oee === null ? '—' : `${fmt(m.oee * 100, 1)}%`}</dd></div>
+                  <div><dt>Ciclo médio</dt><dd>{m.avg_cycle === null ? '—' : `${fmt(m.avg_cycle, 1)} s`}</dd></div>
                 </dl>
               ) : (
-                <p className="fp-muted">{est === 'offline' ? 'Sem comunicação' : 'Números aparecem quando esta máquina estiver aberta no Monitor'}</p>
+                <p className="fp-muted">{est === 'offline' ? 'Sem comunicação' : 'Ainda sem leituras hoje'}</p>
               )}
               <div className="fp-progress">
                 <span>Progresso</span>
-                <div><i style={{ width: `${Math.min(100, prog ?? 0)}%` }} /></div>
-                <b>{prog === null ? '—' : `${fmt(prog, 0)}%`}</b>
+                <div><i style={{ width: `${Math.min(100, o?.progress ?? 0)}%` }} /></div>
+                <b>{o ? `${fmt(o.progress, 0)}%` : '—'}</b>
               </div>
-            </article>
+            </a>
           )
         })}
       </section>
 
-      {/* Alarmes */}
+      {/* Alarmes de todas as máquinas */}
       <section className="fp-alarms" aria-label="Alarmes das últimas 24 horas">
         <h3><AlertTriangle size={16} aria-hidden="true" /> Alarmes · últimas 24 h</h3>
-        {eventos.length === 0 && periAlarmes.length === 0 ? (
+        {!data ? <p className="fp-muted">Carregando…</p> : data.alarms.length === 0 ? (
           <p className="fp-muted">Nenhum alarme nas últimas 24 horas.</p>
         ) : (
           <table>
             <thead><tr><th>Máquina</th><th>Alarme</th><th>Início</th><th>Situação</th><th>Duração</th></tr></thead>
             <tbody>
-              {periAlarmes.map((p) => (
-                <tr key={`p${p.id}`} className="on"><td>{active?.name ?? '—'}</td><td>{p.name}: {ACAO_TEXT[p.estado ?? ''] ?? p.estado}</td><td>—</td><td>Ativo</td><td>—</td></tr>
-              ))}
-              {eventos.map((e) => (
-                <tr key={`${e.tag}${e.started}`} className={e.ended === null ? 'on' : ''}>
-                  <td>{active?.name ?? '—'}</td>
+              {data.alarms.map((e) => (
+                <tr key={`${e.machine_id}-${e.label}-${e.started}`} className={e.ended === null ? 'on' : ''}>
+                  <td>{e.machine_name}</td>
                   <td>{e.label}</td>
                   <td>{new Date(e.started * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td>
                   <td>{e.ended === null ? 'Ativo' : 'Resolvido'}</td>
