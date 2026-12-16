@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import type { Alarms, History, Info, Live, Order, Production, TagRow } from './api'
 import { num, usePoll } from './api'
 import { OeeCard, OeeTable } from './OeeCard'
+import { useHasModule } from './modules'
 import { OrderProgress } from './OrdersPage'
 import { PeripheralCards } from './PeripheralCards'
 import { BucketBars, mergeSeries, TrendChart } from './components/charts'
@@ -40,7 +41,9 @@ function scrapPct(prod: Production | null) {
 export function Overview({ info, live, tokens, api }: PageProps) {
   const prod = usePoll<Production>(api('/production?hours=8'), 30000).data
   const alarms = usePoll<Alarms>(api('/alarms?hours=24'), 15000).data
-  const order = usePoll<{ orders: Order[] }>(`/api/orders?machine_id=${info.machine_id}`, 15000).data?.orders
+  const temOrdens = useHasModule('ordens')
+  const temOee = useHasModule('oee')
+  const order = usePoll<{ orders: Order[] }>(temOrdens ? `/api/orders?machine_id=${info.machine_id}` : null, 15000).data?.orders
     .find((o) => o.status === 'andamento' || o.status === 'pausada')
   const hist = useHistory(api, ['CycleMonitor'], 480)
   const v = live?.values ?? {}
@@ -63,7 +66,7 @@ export function Overview({ info, live, tokens, api }: PageProps) {
           <OrderProgress o={order} />
         </section>
       )}
-      <OeeCard api={api} />
+      {temOee && <OeeCard api={api} />}
       <PeripheralCards machineName={info.machine_name} api={api} />
       <div className={comModo ? 'grid tiles cinco' : 'grid tiles'}>
         <Tile icon={<Package size={16} aria-hidden="true" />} label="Peças nas últimas 8 h"
@@ -183,6 +186,7 @@ export function Temperatures({ info, live, tokens, api }: PageProps) {
 
 /* ---- Produção ------------------------------------------------------------ */
 export function ProductionPage({ info, live, tokens, api }: PageProps) {
+  const temOeeProd = useHasModule('oee')
   const [minutes, setMinutes] = useState(480)
   const prod = usePoll<Production>(api(`/production?hours=${minutes / 60}`), 30000).data
   const hist = useHistory(api, ['CycleMonitor', 'InjectMaxPress', 'InjectEndLastPos'], minutes)
@@ -246,7 +250,7 @@ export function ProductionPage({ info, live, tokens, api }: PageProps) {
             lines={[{ key: 'InjectEndLastPos', label: 'Colchão', color: tokens['series-1'] }]} />
         </section>
       </div>
-      <OeeTable api={api} machineId={info.machine_id} />
+      {temOeeProd && <OeeTable api={api} machineId={info.machine_id} />}
     </div>
   )
 }

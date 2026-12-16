@@ -1,8 +1,8 @@
-import { AlertTriangle, Check, KeyRound, Pencil, Plus, X } from 'lucide-react'
+import { AlertTriangle, Check, KeyRound, Pencil, Plus, SlidersHorizontal, X } from 'lucide-react'
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import {
   ApiError, changeMyPassword, resetPassword, saveClient, saveUser, usePoll,
-  type AuditRow, type ClientRow, type MachineList, type UserRow,
+  type AuditRow, type ClientRow, type MachineList, type ModuleDef, type UserRow,
 } from './api'
 import { ROLE_LABEL, type Me, type Role } from './auth'
 import { dateTime } from './format'
@@ -46,6 +46,9 @@ export function ClientsPage() {
   const [errors, setErrors] = useState<string[]>([])
   const [done, setDone] = useState('')
   const [confirmOff, setConfirmOff] = useState<number | null>(null)
+  const moduleDefs = usePoll<ModuleDef[]>('/api/modules', 600000).data ?? []
+  const [modsFor, setModsFor] = useState<number | null>(null)
+  const [modsDraft, setModsDraft] = useState<string[]>([])
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setErrors([]); setDone('')
@@ -59,6 +62,17 @@ export function ClientsPage() {
   const rename = async (c: ClientRow) => {
     if (!editName.trim() || editName.trim() === c.name) { setEditing(null); return }
     if (await run(() => saveClient({ name: editName.trim() }, c.id), `Cliente renomeado para ${editName.trim()}.`)) setEditing(null)
+  }
+
+  const editingMods = data?.find((c) => c.id === modsFor) ?? null
+  const toggleMod = (key: string) =>
+    setModsDraft((d) => (d.includes(key) ? d.filter((k) => k !== key) : [...d, key]))
+  const saveMods = async () => {
+    if (!editingMods) return
+    const nomes = moduleDefs.filter((m) => modsDraft.includes(m.key)).map((m) => m.label)
+    const ok = await run(() => saveClient({ modules: modsDraft }, editingMods.id),
+      `Módulos de ${editingMods.name} salvos: ${nomes.length ? nomes.join(', ') : 'só a base'}.`)
+    if (ok) setModsFor(null)
   }
 
   return (
@@ -102,6 +116,10 @@ export function ClientsPage() {
                     <td>{c.active ? 'Ativo' : 'Desativado'}</td>
                     <td className="row-actions">
                       {editing !== c.id && <button className="btn" onClick={() => { setEditing(c.id); setEditName(c.name) }}><Pencil size={14} aria-hidden="true" />Renomear</button>}
+                      <button className="btn" aria-expanded={modsFor === c.id}
+                        onClick={() => { setErrors([]); setDone(''); setModsFor(modsFor === c.id ? null : c.id); setModsDraft(c.modules) }}>
+                        <SlidersHorizontal size={14} aria-hidden="true" />Módulos ({c.modules.length}/{moduleDefs.length || c.modules.length})
+                      </button>
                       {c.active ? (confirmOff === c.id ? (
                         <span className="confirm">
                           <button className="btn danger" onClick={() => { setConfirmOff(null); run(() => saveClient({ active: false }, c.id), `Cliente ${c.name} desativado: os usuários dele não entram mais.`) }}>Desativar “{c.name}”</button>
@@ -118,6 +136,26 @@ export function ClientsPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {editingMods && (
+          <fieldset className="modules-box" aria-label={`Módulos de ${editingMods.name}`}>
+            <legend>Módulos de {editingMods.name}</legend>
+            <p className="muted small">Sempre liberado: Visão geral, Temperaturas, Produção e Alarmes. Marque o que este cliente contratou.</p>
+            <div className="modules-grid">
+              {moduleDefs.map((m) => (
+                <label key={m.key} className="check">
+                  <input type="checkbox" checked={modsDraft.includes(m.key)} onChange={() => toggleMod(m.key)} />
+                  {m.label}
+                </label>
+              ))}
+            </div>
+            <div className="form-actions">
+              <button className="btn primary" onClick={saveMods}><Check size={16} aria-hidden="true" />Salvar módulos</button>
+              <button className="btn" onClick={() => setModsDraft(moduleDefs.map((m) => m.key))}>Marcar todos</button>
+              <button className="btn" onClick={() => setModsDraft([])}>Só a base</button>
+              <button className="btn" onClick={() => setModsFor(null)}>Cancelar</button>
+            </div>
+          </fieldset>
         )}
         <p className="muted small" style={{ marginBottom: 0 }}>Desativar um cliente tira o acesso de todos os usuários dele (quem estiver logado sai em até 10 s). Reativar devolve.</p>
       </div>

@@ -99,3 +99,23 @@ def vnc_status(status: dict, hide: bool) -> dict:
         out["controller"] = c
     out.pop("events", None)
     return out
+
+
+# ---- módulos por cliente -------------------------------------------------------------
+def client_modules(accounts, client_id: int | None) -> tuple[str, ...]:
+    """O que o cliente pode usar além da base. Máquina sem cliente (em preparação): tudo."""
+    from .modules import ALL
+    if client_id is None or accounts is None:
+        return ALL
+    c = accounts.get_client(client_id)
+    return c.modules if c else ()
+
+
+def user_modules(accounts, user: User) -> tuple[str, ...]:
+    """Equipe tem todos; o usuário do cliente, os do cliente dele."""
+    from .modules import ALL
+    if user.role in STAFF:
+        return ALL
+    if user.client_id is None:
+        return ()
+    return client_modules(accounts, user.client_id)

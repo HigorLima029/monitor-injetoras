@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from . import authz
 from .accounts import AccountStore, User
 from .config import settings
 from .security import totp_code
@@ -313,7 +314,8 @@ def me(accounts: AccountStore, u: User) -> dict:
         c = accounts.get_client(u.client_id)
         client_name = c.name if c else ""
     return {"id": u.id, "username": u.username, "name": u.name, "role": u.role,
-            "client_id": u.client_id, "client_name": client_name, "has_totp": u.has_totp}
+            "client_id": u.client_id, "client_name": client_name, "has_totp": u.has_totp,
+            "modules": list(authz.user_modules(accounts, u))}
 
 
 # ---- dependências ---------------------------------------------------------------

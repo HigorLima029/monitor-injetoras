@@ -11,6 +11,8 @@ export interface Me {
   client_id: number | null
   client_name: string
   has_totp: boolean
+  /** módulos liberados além da base (equipe: todos) */
+  modules: string[]
 }
 
 export const ROLE_LABEL: Record<Role, string> = { mae: 'Conta mãe', tecnico: 'Técnico', cliente: 'Cliente' }

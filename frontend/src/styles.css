@@ -512,6 +512,10 @@ a.btn.primary { color: var(--panel); }
 /* ---- administração -------------------------------------------------------------- */
 .inline-form { display: grid; gap: 12px; }
 .inline-form .field input, .inline-form .field select { max-width: 420px; }
+/* módulos por cliente (tela Clientes) */
+.modules-box { margin: 16px 0 12px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 10px; }
+.modules-box legend { padding: 0 6px; font-weight: 600; }
+.modules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 16px; margin: 10px 0 14px; }
 .form-row { display: grid; gap: 12px 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-items: start; }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .row-edit { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }

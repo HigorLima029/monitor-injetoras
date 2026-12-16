@@ -74,7 +74,10 @@ export interface ClientRow {
   name: string
   active: boolean
   machines: number
+  modules: string[]
 }
+
+export interface ModuleDef { key: string; label: string }
 
 /** Periférico ligado a uma máquina (ex.: alimentador Shini), lido por OPC-UA. Só leitura. */
 export interface Peripheral {
@@ -173,6 +176,8 @@ export interface Support {
 
 export interface Info {
   machine_id: number
+  /** módulos do cliente desta máquina (para o "ver como o cliente") */
+  client_modules?: string[]
   kind: MachineKind
   client?: string
   client_id?: number | null
@@ -593,7 +598,7 @@ export interface AuditRow {
   highlight: boolean
 }
 
-export const saveClient = (body: { name?: string; active?: boolean }, id?: number) =>
+export const saveClient = (body: { name?: string; active?: boolean; modules?: string[] }, id?: number) =>
   id === undefined ? send<ClientRow>('POST', '/api/clients', body) : send<ClientRow>('PUT', `/api/clients/${id}`, body)
 export const saveUser = (body: Partial<Omit<UserRow, 'id' | 'client_name' | 'has_totp'>> & { password?: string }, id?: number) =>
   id === undefined ? send<UserRow>('POST', '/api/users', body) : send<UserRow>('PUT', `/api/users/${id}`, body)

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from app.modules import ALL as ALL_MODULES
 from app import auth, main
 from app.auth import LoginLimiter
 from app.machines import Machine, MachineStore
@@ -57,7 +58,8 @@ def test_login_com_cookie_seguro(client):
     assert "samesite=strict" in c.lower()  # o Starlette escreve "strict"; atributo sem caixa (RFC 6265)
     me = r.json()["user"]
     assert me == {"id": me["id"], "username": "ana", "name": "Ana", "role": "tecnico",
-                  "client_id": None, "client_name": "", "has_totp": False}
+                  "client_id": None, "client_name": "", "has_totp": False,
+                  "modules": list(ALL_MODULES)}
     assert client.get("/api/me").json() == me
     assert client.get("/api/machines").status_code == 200
     assert "senha12345" not in r.text
