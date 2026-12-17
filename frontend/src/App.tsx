@@ -25,6 +25,8 @@ import { BibliotecaPage } from './BibliotecaPage'
 import { AuvoPage } from './AuvoPage'
 import { ComparePage } from './ComparePage'
 import { FactoryPanel } from './FactoryPanel'
+import { ModulesContext, PAGE_MODULE, ROUTE_MODULE } from './modules'
+import { BrandContext, isCustom, logoUrl, useApplyBrand, type Brand } from './brand'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
@@ -96,9 +98,12 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   // página de administração só para a conta mãe: os outros voltam para Máquinas
   useEffect(() => {
     const todos = ['m', 'maquinas', 'conta', 'moldes', 'ordens', 'comparar', 'fabrica']
-    const permitido = todos.includes(route.kind) || me.role === 'mae' || (route.kind === 'auvo' && staff)
+    const modulo = ROUTE_MODULE[route.kind]
+    const liberado = !modulo || me.modules.includes(modulo)  // módulo do cliente (equipe tem todos)
+    const permitido = (todos.includes(route.kind) && liberado) || me.role === 'mae' || (route.kind === 'auvo' && staff)
     if (!permitido) window.location.hash = '#/maquinas'
-  }, [route, me.role, staff])
+  }, [route, me.role, me.modules, staff])
+  const temRota = (k: string) => me.modules.includes(k)
 
   const infoUrl = machineId === null ? null : machineUrl(machineId, '/info', viewAsClient)
   const info = usePoll<Info>(infoUrl, 30000)
@@ -108,14 +113,24 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const current = info.data && info.dataUrl === infoUrl ? info.data : null
 
   // A réplica da tela é da IHM CHY; num painel B&R/Beckhoff ela não se aplica.
+  // módulos da visão: cliente = os dele; equipe no "ver como o cliente" = os do cliente da máquina
+  const mods: string[] | null = me.role === 'cliente' ? me.modules
+    : viewAsClient ? (current?.client_modules ?? []) : null
   const pages = MACHINE_PAGES.filter((p) =>
     (p.id !== 'painel' || current?.kind === 'chy' || current?.kind === 'demo' || current?.kind === 'inovance') &&
-    (p.id !== 'tela' || current?.vnc === true))
+    (p.id !== 'tela' || current?.vnc === true) &&
+    (mods === null || !PAGE_MODULE[p.id] || mods.includes(PAGE_MODULE[p.id])))
   const page = route.kind === 'm' ? (pages.find((p) => p.id === route.page) ?? pages[0]) : null
   // uma página que não existe para este tipo de máquina vira a Visão geral
   useEffect(() => {
     if (route.kind === 'm' && current && page && page.id !== route.page) window.location.replace(machineHref(route.id, page.id))
   }, [route, current, page])
+
+  // aparência: o cliente vê a dele; a equipe vê a do cliente no "ver como o cliente"
+  const brand: Brand | null = me.role === 'cliente' ? (me.brand ?? null) : viewAsClient ? (current?.client_brand ?? null) : null
+  useApplyBrand(brand, choice)
+  const clientLogo = logoUrl(brand)
+  const brandName = me.role === 'cliente' ? me.client_name : (current?.client ?? '')
 
   const status = live?.status
   const activeCount = status?.active_alarms.length ?? 0
@@ -125,8 +140,10 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   return (
     <div className="shell">
       <nav className="rail" aria-label="Seções">
-        <div className={`brand${logoOk ? ' com-logo' : ''}`}>
-          {logoOk
+        <div className={`brand${logoOk || clientLogo ? ' com-logo' : ''}`}>
+          {clientLogo
+            ? <img className="brand-logo" src={clientLogo} alt={brandName || 'Logo do cliente'} />
+            : logoOk
             ? <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={() => setLogoOk(false)} />
             : <Factory size={26} className="brand-mark" aria-hidden="true" />}
           <div><strong>Monitor de Injetoras</strong><span>{me.role === 'cliente' ? me.client_name : 'Chen Hsong'}</span></div>
@@ -135,18 +152,26 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <a href="#/maquinas" aria-current={route.kind === 'maquinas' ? 'page' : undefined}>
             <Server size={18} />Máquinas
           </a>
-          <a href="#/moldes" aria-current={route.kind === 'moldes' ? 'page' : undefined}>
-            <Boxes size={18} />Moldes
-          </a>
-          <a href="#/ordens" aria-current={route.kind === 'ordens' ? 'page' : undefined}>
-            <ClipboardCheck size={18} />Ordens
-          </a>
-          <a href="#/fabrica" aria-current={route.kind === 'fabrica' ? 'page' : undefined}>
-            <Tv size={18} />Painel da fábrica
-          </a>
-          <a href="#/comparar" aria-current={route.kind === 'comparar' ? 'page' : undefined}>
-            <BarChart3 size={18} />Comparar
-          </a>
+          {temRota('moldes') && (
+            <a href="#/moldes" aria-current={route.kind === 'moldes' ? 'page' : undefined}>
+              <Boxes size={18} />Moldes
+            </a>
+          )}
+          {temRota('ordens') && (
+            <a href="#/ordens" aria-current={route.kind === 'ordens' ? 'page' : undefined}>
+              <ClipboardCheck size={18} />Ordens
+            </a>
+          )}
+          {temRota('fabrica') && (
+            <a href="#/fabrica" aria-current={route.kind === 'fabrica' ? 'page' : undefined}>
+              <Tv size={18} />Painel da fábrica
+            </a>
+          )}
+          {temRota('comparar') && (
+            <a href="#/comparar" aria-current={route.kind === 'comparar' ? 'page' : undefined}>
+              <BarChart3 size={18} />Comparar
+            </a>
+          )}
           {staff && (
             <a href="#/auvo" aria-current={route.kind === 'auvo' ? 'page' : undefined}>
               <Wrench size={18} />Auvo
@@ -184,9 +209,11 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             {THEME_TEXT[choice]}
           </button>
           <span>Somente leitura: os dados nunca alteram a máquina.</span>
+          {isCustom(brand) && <span className="powered">powered by Chen Hsong</span>}
         </div>
       </nav>
 
+      <BrandContext.Provider value={brand}>
       <main className="main">
         {route.kind === 'maquinas' && <MachinesPage me={me} />}
         {route.kind === 'moldes' && <MoldsPage me={me} />}
@@ -258,10 +285,13 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             )}
             {current && !linked && <p className="muted small">Reconectando ao fluxo ao vivo…</p>}
 
-            {current && page ? page.render({ info: current, live, tokens, now, api, asClient: viewAsClient, me }) : !info.error && <p className="muted">Carregando…</p>}
+            <ModulesContext.Provider value={mods}>
+              {current && page ? page.render({ info: current, live, tokens, now, api, asClient: viewAsClient, me }) : !info.error && <p className="muted">Carregando…</p>}
+            </ModulesContext.Provider>
           </>
         )}
       </main>
+      </BrandContext.Provider>
     </div>
   )
 }

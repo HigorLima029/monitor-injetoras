@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ApiError, SESSAO_EXPIRADA, errorMessages } from './api'
+import type { Brand } from './brand'
 
 export type Role = 'mae' | 'tecnico' | 'cliente'
 
@@ -11,6 +12,10 @@ export interface Me {
   client_id: number | null
   client_name: string
   has_totp: boolean
+  /** módulos liberados além da base (equipe: todos) */
+  modules: string[]
+  /** aparência do cliente (só usuário cliente; equipe: null = padrão Chen Hsong) */
+  brand?: Brand | null
 }
 
 export const ROLE_LABEL: Record<Role, string> = { mae: 'Conta mãe', tecnico: 'Técnico', cliente: 'Cliente' }

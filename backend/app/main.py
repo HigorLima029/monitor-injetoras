@@ -18,11 +18,12 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import admin_api, auth, authz
+from . import admin_api, auth, authz, branding
 from . import oee as oee_calc
 from . import reports
 from . import compare as compare_calc
 from . import library as lib
+from .modules import MODULO_BLOQUEADO
 from .assistant import Assistant, AssistantError, Tool, build_configs
 from .knowledge import KnowledgeBase
 from .library import FAMILIAS, Library, familia_da_maquina
@@ -135,6 +136,12 @@ def _machine_view(user: User, m: Machine, *, as_client: bool = False) -> dict:
     fleet = _fleet()
     return authz.machine_view(user, m, fleet.status_of(m.id), _client_name(fleet, m.client_id),
                               as_client=as_client)
+
+
+def _need(user: User, *keys: str) -> None:
+    """Módulo por cliente: equipe passa sempre; o cliente precisa de um dos módulos liberado."""
+    if not set(keys) & set(authz.user_modules(getattr(app.state, "accounts", None), user)):
+        raise HTTPException(403, MODULO_BLOQUEADO)
 
 
 def _require(user: User, *roles: str) -> None:
@@ -300,6 +307,7 @@ class ReasonUpdate(BaseModel):
 @app.get("/api/machines/{id}/stops")
 def stops(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
     """Paradas da máquina no período, com o tempo parado somado por motivo."""
+    _need(user, 'paradas')
     c = _c(user, id)
     now = time.time()
     since = now - hours * 3600
@@ -330,6 +338,7 @@ def stops(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depe
 @app.put("/api/machines/{id}/stops/{sid}")
 def classify_stop(id: int, sid: int, body: StopUpdate, request: Request, user: User = Depends(auth.current_user)):
     """Motivo da parada: equipe e o cliente da máquina. Fica nos registros."""
+    _need(user, 'paradas')
     m = _machine_or_404(user, id)
     c = _c(user, id)
     reason = body.reason or None
@@ -355,6 +364,7 @@ def classify_stop(id: int, sid: int, body: StopUpdate, request: Request, user: U
 
 @app.get("/api/stop-reasons")
 def stop_reasons(user: User = Depends(auth.current_user)):
+    _need(user, 'paradas')
     return {"reasons": _fleet().store.list_reasons()}
 
 
@@ -409,6 +419,7 @@ def _oee_window(m: Machine, period: str, now: float) -> tuple[float, float, str]
 @app.get("/api/machines/{id}/oee")
 def oee(id: int, period: str = "atual", user: User = Depends(auth.current_user)):
     """OEE da máquina: disponibilidade x desempenho x qualidade."""
+    _need(user, 'oee')
     m = _machine_or_404(user, id)
     c = _c(user, id)
     now = time.time()
@@ -421,6 +432,7 @@ def oee(id: int, period: str = "atual", user: User = Depends(auth.current_user))
 @app.get("/api/machines/{id}/oee/daily")
 def oee_daily(id: int, days: int = Query(7, ge=1, le=31), user: User = Depends(auth.current_user)):
     """OEE por dia (ou por turno, se a máquina tem turnos), mais recente primeiro."""
+    _need(user, 'oee')
     m = _machine_or_404(user, id)
     c = _c(user, id)
     now = time.time()
@@ -455,6 +467,7 @@ def _oee_settings(m: Machine) -> dict:
 
 @app.get("/api/machines/{id}/oee-settings")
 def get_oee_settings(id: int, user: User = Depends(auth.current_user)):
+    _need(user, 'oee')
     return _oee_settings(_machine_or_404(user, id))
 
 
@@ -567,6 +580,7 @@ def _order_audit(request: Request, user: User, action: str, m: Machine, detail: 
 @app.get("/api/orders")
 def list_orders(machine_id: int | None = None, user: User = Depends(auth.current_user)):
     """Equipe: todas. Cliente: só as das máquinas dele."""
+    _need(user, 'ordens')
     store = _fleet().store
     if machine_id is not None:
         _machine_or_404(user, machine_id)
@@ -578,6 +592,7 @@ def list_orders(machine_id: int | None = None, user: User = Depends(auth.current
 
 @app.post("/api/orders", status_code=201)
 def add_order(body: OrderIn, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'ordens')
     _order_refs(user, body.machine_id, body.mold_id)
     try:
         o = _fleet().store.add_order(Order(None, **body.model_dump()))
@@ -590,6 +605,7 @@ def add_order(body: OrderIn, request: Request, user: User = Depends(auth.current
 
 @app.put("/api/orders/{id}")
 def update_order(id: int, body: OrderUpdate, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'ordens')
     _order_or_404(user, id)
     changes = body.model_dump(exclude_unset=True)
     for k in ("code", "planned", "machine_id"):
@@ -607,6 +623,7 @@ def update_order(id: int, body: OrderUpdate, request: Request, user: User = Depe
 
 @app.delete("/api/orders/{id}", status_code=204)
 def delete_order(id: int, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'ordens')
     o, m = _order_or_404(user, id)
     try:
         _fleet().store.delete_order(id)
@@ -619,6 +636,7 @@ def delete_order(id: int, request: Request, user: User = Depends(auth.current_us
 @app.post("/api/orders/{id}/{action}")
 def order_action(id: int, action: str, request: Request, body: OrderMove | None = None,
                  user: User = Depends(auth.current_user)):
+    _need(user, 'ordens')
     _, m = _order_or_404(user, id)
     store = _fleet().store
     ops = {"start": store.start_order, "pause": store.pause_order, "resume": store.resume_order,
@@ -658,6 +676,7 @@ def export(id: int, request: Request, kind: str = "completo", format: str = "xls
            hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
     """Baixa um relatório da máquina: um tipo (CSV/Excel/PDF) ou o completo (Excel/PDF).
     Só dados de produção: nunca endereço, senha ou dado de conexão."""
+    _need(user, 'relatorios')
     m = _machine_or_404(user, id)
     c = _c(user, id)
     if format not in _MEDIA:
@@ -700,6 +719,7 @@ def _param_label(tag: str) -> str:
 @app.get("/api/machines/{id}/param-changes")
 def param_changes(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
     """Alterações de parâmetros da máquina (antes -> depois), mais recentes primeiro."""
+    _need(user, 'parametros')
     st = _c(user, id).storage
     rows = st.param_changes(time.time() - hours * 3600)
     for r in rows:
@@ -712,6 +732,7 @@ def param_changes(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: Use
 def param_ignore(id: int, body: ParamIgnore, request: Request, user: User = Depends(auth.current_user)):
     """Esconde (ou volta a mostrar) uma variável no histórico desta máquina: equipe e o cliente dela.
     Não mexe na máquina: só muda o que o Monitor lista."""
+    _need(user, 'parametros')
     m = _machine_or_404(user, id)
     st = _c(user, id).storage
     tag = body.tag.strip()
@@ -917,7 +938,7 @@ def _kb() -> KnowledgeBase:
     return _KB[folder]
 
 
-_KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY da Chen Hsong",
+_KIND_DESC = {"em63": "painel B&R por OPC-UA (EUROMAP)", "chy": "controlador CHY da Chen Hsong", "chy_painel": "painel CHY lido direto (OPC-UA do painel)",
               "ads": "painel Beckhoff (ADS)", "inovance": "controlador Inovance", "demo": "dados simulados"}
 
 
@@ -1049,6 +1070,7 @@ class ChatIn(BaseModel):
 
 @app.get("/api/assistant/status")
 def assistant_status(user: User = Depends(auth.current_user)):
+    _need(user, 'chen')
     a = _assistant()
     _, model = a.config.resolved()
     limit = int(getattr(_fleet().settings, "ia_limite_dia_cliente", 0) or 0)
@@ -1069,6 +1091,7 @@ def _questions_today(user: User) -> int:
 
 @app.post("/api/assistant/chat")
 async def assistant_chat(body: ChatIn, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'chen')
     if body.machine_id is not None:
         m = _machine_or_404(user, body.machine_id)
     else:
@@ -1102,6 +1125,7 @@ class SpeakIn(BaseModel):
 @app.post("/api/assistant/speak")
 async def assistant_speak(body: SpeakIn, user: User = Depends(auth.current_user)):
     """Texto -> mp3 com voz natural. 503 = a tela usa a voz do navegador."""
+    _need(user, 'chen')
     s = _fleet().settings
     keys = getattr(s, "ia_keys", None) or {}
     try:
@@ -1116,6 +1140,7 @@ async def assistant_speak(body: SpeakIn, user: User = Depends(auth.current_user)
 @app.get("/api/assistant/speak")
 async def assistant_speak_stream(t: str = Query("", max_length=6000), user: User = Depends(auth.current_user)):
     """Mesma voz, mas em streaming: o navegador começa a tocar no 1º pedaço (GET para o <audio>)."""
+    _need(user, 'chen')
     s = _fleet().settings
     keys = getattr(s, "ia_keys", None) or {}
     try:
@@ -1130,6 +1155,7 @@ async def assistant_speak_stream(t: str = Query("", max_length=6000), user: User
 @app.post("/api/assistant/transcribe")
 async def assistant_transcribe(request: Request, user: User = Depends(auth.current_user)):
     """Voz -> texto. Corpo = o áudio gravado no navegador (sem multipart)."""
+    _need(user, 'chen')
     audio = await request.body()
     if len(audio) > 10 * 1024 * 1024:
         raise HTTPException(413, "Áudio grande demais.")
@@ -1254,6 +1280,7 @@ def _start_processing(familia: str, id: str) -> None:
 async def biblioteca_list(familia: str = Query("", max_length=20), machine_id: int | None = None,
                           user: User = Depends(auth.current_user)):
     """Sem familia: tudo. Com familia: aquele painel + os gerais. machine_id: marca o painel dessa máquina."""
+    _need(user, 'biblioteca')
     fams = None
     if familia:
         if familia not in FAMILIAS:
@@ -1278,12 +1305,14 @@ def _resume_pending(items: list[dict]) -> list[dict]:
 
 @app.get("/api/biblioteca/{familia}/{id}")
 def biblioteca_item(familia: str, id: str, user: User = Depends(auth.current_user)):
+    _need(user, 'biblioteca')
     return Library.public(_lib_item_or_404(familia, id), with_transcript=True)
 
 
 @app.get("/api/biblioteca/{familia}/{id}/arquivo")
 def biblioteca_file(familia: str, id: str, download: bool = False, user: User = Depends(auth.current_user)):
     """Serve o arquivo (com Range: o vídeo pula direto para o minuto). download=1 baixa com o nome original."""
+    _need(user, 'biblioteca')
     item = _lib_item_or_404(familia, id)
     path = _lib().file_of(item)
     if not path.is_file():
@@ -1489,6 +1518,7 @@ def auvo_export(format: str = "xlsx", start: str | None = None, end: str | None 
 def compare_machines(period: str = "7d", client_id: int | None = None, user: User = Depends(auth.current_user)):
     """Peças, refugo, OEE, paradas e ciclo de cada máquina no mesmo período.
     Equipe: todas (ou as de um cliente). Cliente: só as dele."""
+    _need(user, 'comparar')
     fleet = _fleet()
     machines = [m for m in fleet.store.list() if _visible(user, m)]
     if client_id is not None and user.role != "cliente":
@@ -1511,6 +1541,7 @@ def _weighted(rows: list[dict], key: str, weight) -> float | None:
 def factory(user: User = Depends(auth.current_user)):
     """Hoje em cada máquina (peças, refugo, OEE, ordem, estado agora), os totais da fábrica e os
     alarmes das últimas 24 h. Cliente: só as máquinas dele."""
+    _need(user, 'fabrica')
     fleet = _fleet()
     machines = [m for m in fleet.store.list() if _visible(user, m)]
     data = compare_calc.compare(fleet, "hoje", machines=machines, client_of=lambda m: _client_name(fleet, m.client_id))
@@ -1657,6 +1688,7 @@ async def delete_peripheral(pid: int, request: Request, user: User = Depends(aut
 @app.get("/api/machines/{id}/peripherals/live")
 def peripherals_live(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.current_user)):
     """Periféricos da máquina com o último estado lido (só leitura)."""
+    _need(user, 'perifericos')
     _machine_or_404(user, id)
     rows = _fleet().peripherals_live(id)
     if _hide(user, as_):
@@ -1666,6 +1698,7 @@ def peripherals_live(id: int, as_: str = Query("", alias="as"), user: User = Dep
 
 @app.get("/api/machines/{id}/peripherals/events")
 def peripheral_events(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
+    _need(user, 'perifericos')
     c = _c(user, id)
     return {"events": c.storage.peripheral_events(time.time() - hours * 3600)}
 
@@ -1733,6 +1766,7 @@ def _mold_audit(request: Request, user: User, mold: Mold, detail: str) -> None:
 @app.get("/api/molds")
 def list_molds(client_id: int | None = None, user: User = Depends(auth.current_user)):
     """Equipe: todos ou um cliente (`client_id=0` = sem cliente). Cliente: só os dele."""
+    _need(user, 'moldes', 'ordens')
     store = _fleet().store
     if user.role == "cliente":
         molds = store.list_molds(client_id=user.client_id) if user.client_id is not None else []
@@ -1746,6 +1780,7 @@ def list_molds(client_id: int | None = None, user: User = Depends(auth.current_u
 
 @app.post("/api/molds", status_code=201)
 def add_mold(body: MoldIn, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'moldes')
     data = body.model_dump()
     if user.role == "cliente":
         data["client_id"] = user.client_id
@@ -1761,6 +1796,7 @@ def add_mold(body: MoldIn, request: Request, user: User = Depends(auth.current_u
 
 @app.put("/api/molds/{id}")
 def update_mold(id: int, body: MoldUpdate, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'moldes')
     cur = _mold_or_404(user, id)
     changes = body.model_dump(exclude_unset=True)
     for k in ("code", "cavities"):
@@ -1788,6 +1824,7 @@ def update_mold(id: int, body: MoldUpdate, request: Request, user: User = Depend
 
 @app.delete("/api/molds/{id}", status_code=204)
 def delete_mold(id: int, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'moldes')
     mold = _mold_or_404(user, id)
     try:
         _fleet().store.delete_mold(id)
@@ -1807,6 +1844,7 @@ def machine_mold(id: int, user: User = Depends(auth.current_user)):
 @app.put("/api/machines/{id}/mold")
 def mount_mold(id: int, body: MountIn, request: Request, user: User = Depends(auth.current_user)):
     """Troca o molde montado (equipe e o cliente da máquina). Fica no histórico e nos registros."""
+    _need(user, 'moldes')
     m = _machine_or_404(user, id)
     store = _fleet().store
     if body.mold_id is not None:
@@ -1945,6 +1983,13 @@ async def test_machine(id: int, user: User = Depends(auth.current_user)):
     return {"online": latency is not None, "latency_ms": latency}
 
 
+def _client_brand(client_id: int | None) -> dict | None:
+    """Logo e cores do cliente da máquina (o "ver como o cliente" mostra o ambiente dele)."""
+    acc = getattr(app.state, "accounts", None)
+    c = acc.get_client(client_id) if acc is not None and client_id is not None else None
+    return {"client_id": c.id, **branding.brand_out(branding.folder(app), c)} if c else None
+
+
 @app.get("/api/machines/{id}/info")
 def info(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.current_user)):
     rt = _rt(user, id)
@@ -1963,6 +2008,9 @@ def info(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.cu
         "kpi_meta": KPI_META,
         "profile": m.profile,
         "painel": familia_da_maquina(m),  # manuais e vídeos deste painel
+        # módulos do cliente desta máquina: o "ver como o cliente" esconde o que ele não tem
+        "client_modules": list(authz.client_modules(getattr(app.state, "accounts", None), m.client_id)),
+        "client_brand": _client_brand(m.client_id),
         "vnc": vnc,
         "vnc_control": (not as_client) and bool(m.vnc_control_password) and vnc,
         "zones": [{"label": z[0], "actual": z[1], "setpoint": z[2], "min": z[3], "max": z[4]}
@@ -1980,6 +2028,9 @@ def _zones(m: Machine, c: Collector):
     B&R (Euromap 63): so as zonas ligadas no painel, sem bico."""
     if m.profile == "ads":
         return ADS_ZONES
+    if m.profile == "chy_painel":  # ate 8 zonas, sem bico separado: so as programadas
+        active = [z for z in ADS_ZONES if (to_number(c.values.get(z[2])) or 0) > 0]
+        return active or ADS_ZONES[:5]
     if m.profile != "em63":
         return BARREL_ZONES
     zones = [z for z in BARREL_ZONES if z[0] != "Bico"]
@@ -2068,6 +2119,7 @@ def values(id: int, tags: str = Query(..., description="tags separadas por vírg
 
 @app.get("/api/machines/{id}/tags")
 def tags(id: int, q: str = "", limit: int = Query(2000, ge=1, le=5000), user: User = Depends(auth.current_user)):
+    _need(user, 'variaveis')
     c = _c(user, id)
     needle = q.strip().lower()
     rows = []
@@ -2201,6 +2253,9 @@ async def _ws_vnc(socket: WebSocket, user: User, machine_id: int, sid: str, as_c
     if rt is None:
         await socket.close(code=WS_NAO_ENCONTRADA, reason=NAO_ENCONTRADA)
         return
+    if "tela" not in authz.user_modules(getattr(app.state, "accounts", None), user):
+        await socket.close(code=1008, reason=_close_reason(MODULO_BLOQUEADO))
+        return
     fleet = _fleet()
     try:
         hub = await fleet.open_screen(machine_id)  # sob demanda (Beckhoff: sobe a ponte)
@@ -2285,6 +2340,7 @@ def _support(m: Machine) -> dict:
 @app.get("/api/machines/{id}/vnc/status")
 def vnc_status(id: int, sid: str = Query("", max_length=80), as_: str = Query("", alias="as"),
                user: User = Depends(auth.current_user)):
+    _need(user, 'tela')
     rt = _screen_rt(user, id)
     hide = _hide(user, as_)
     if rt.hub is None:
@@ -2359,6 +2415,7 @@ class SupportIn(BaseModel):
 async def grant_support(id: int, body: SupportIn, request: Request, user: User = Depends(auth.current_user)):
     """O cliente autoriza o suporte remoto na máquina dele (padrão 30 min). A conta mãe só pode
     autorizar em nome do cliente, com motivo (fica destacado no registro e visível ao cliente)."""
+    _need(user, 'tela')
     m = _machine_or_404(user, id)
     if m.client_id is None:
         raise HTTPException(409, "Máquina em preparação: não precisa de autorização.")
@@ -2387,6 +2444,7 @@ async def grant_support(id: int, body: SupportIn, request: Request, user: User =
 
 @app.delete("/api/machines/{id}/support")
 async def end_support(id: int, request: Request, user: User = Depends(auth.current_user)):
+    _need(user, 'tela')
     m = _machine_or_404(user, id)
     if user.role not in ("cliente", "mae"):
         raise HTTPException(403, "Só o cliente (ou a conta mãe) encerra a autorização.")

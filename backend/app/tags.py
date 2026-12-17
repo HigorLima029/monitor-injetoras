@@ -158,6 +158,8 @@ def alarm_label(tag: str) -> str:
     br = br_alarm_label(tag)
     if br is not None:
         return br
+    if tag.startswith("WarnChy") and tag[len("WarnChy"):].isdigit():  # painel CHY direto
+        return f"Alarme CHY {int(tag[len('WarnChy'):])}"
     if tag.startswith("WarnAds"):  # painéis Beckhoff: WarnAds<ID>
         try:
             alarm_id = int(tag[len("WarnAds"):])

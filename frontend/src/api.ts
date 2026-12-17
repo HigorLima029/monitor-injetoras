@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Brand } from './brand'
 
 export type MachineState = 'produzindo' | 'parada' | 'alarme' | 'offline'
 
@@ -26,7 +27,7 @@ export interface Zone {
   max: string
 }
 
-export type MachineKind = 'chy' | 'em63' | 'ads' | 'inovance' | 'demo'
+export type MachineKind = 'chy' | 'chy_painel' | 'em63' | 'ads' | 'inovance' | 'demo'
 
 export interface MachineStatus {
   online: boolean | null
@@ -46,7 +47,7 @@ export interface Machine {
   client_name: string
   name: string
   kind: MachineKind
-  profile: 'chy' | 'em63' | 'ads' | 'inovance'
+  profile: 'chy' | 'chy_painel' | 'em63' | 'ads' | 'inovance'
   status?: MachineStatus
   vnc?: boolean
   /** versão (mtime) da imagem da máquina; null = sem imagem */
@@ -74,7 +75,11 @@ export interface ClientRow {
   name: string
   active: boolean
   machines: number
+  modules: string[]
+  brand: Brand
 }
+
+export interface ModuleDef { key: string; label: string }
 
 /** Periférico ligado a uma máquina (ex.: alimentador Shini), lido por OPC-UA. Só leitura. */
 export interface Peripheral {
@@ -173,6 +178,10 @@ export interface Support {
 
 export interface Info {
   machine_id: number
+  /** módulos do cliente desta máquina (para o "ver como o cliente") */
+  client_modules?: string[]
+  /** logo e cores do cliente desta máquina (para o "ver como o cliente") */
+  client_brand?: Brand | null
   kind: MachineKind
   client?: string
   client_id?: number | null
@@ -180,7 +189,7 @@ export interface Info {
   /** Só para conta mãe e técnico (fora do "ver como o cliente"). */
   opcua_url?: string
   simulate: boolean
-  profile?: 'chy' | 'em63' | 'ads' | 'inovance'
+  profile?: 'chy' | 'chy_painel' | 'em63' | 'ads' | 'inovance'
   vnc?: boolean
   vnc_control?: boolean
   /** Família do painel (biblioteca de manuais e vídeos): chy, br, beckhoff, inovance. */
@@ -593,8 +602,16 @@ export interface AuditRow {
   highlight: boolean
 }
 
-export const saveClient = (body: { name?: string; active?: boolean }, id?: number) =>
+export const saveClient = (body: { name?: string; active?: boolean; modules?: string[] }, id?: number) =>
   id === undefined ? send<ClientRow>('POST', '/api/clients', body) : send<ClientRow>('PUT', `/api/clients/${id}`, body)
+export const saveBrand = (id: number, primary: string | null, menu: string | null) =>
+  send<ClientRow>('PUT', `/api/clients/${id}/brand`, { primary, menu })
+export async function uploadClientLogo(id: number, logo: Blob): Promise<void> {
+  const res = await fetch(`/api/clients/${id}/logo`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': logo.type }, body: logo })
+  checkSession(res, `/api/clients/${id}/logo`)
+  if (!res.ok) throw new ApiError(await errorMessages(res), res.status)
+}
+export const deleteClientLogo = (id: number) => send<void>('DELETE', `/api/clients/${id}/logo`)
 export const saveUser = (body: Partial<Omit<UserRow, 'id' | 'client_name' | 'has_totp'>> & { password?: string }, id?: number) =>
   id === undefined ? send<UserRow>('POST', '/api/users', body) : send<UserRow>('PUT', `/api/users/${id}`, body)
 export const resetPassword = (id: number, password: string) => send<void>('POST', `/api/users/${id}/password`, { password })

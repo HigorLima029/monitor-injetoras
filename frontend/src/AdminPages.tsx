@@ -1,11 +1,12 @@
-import { AlertTriangle, Check, KeyRound, Pencil, Plus, X } from 'lucide-react'
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { AlertTriangle, Check, KeyRound, Palette, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  ApiError, changeMyPassword, resetPassword, saveClient, saveUser, usePoll,
-  type AuditRow, type ClientRow, type MachineList, type UserRow,
+  ApiError, changeMyPassword, deleteClientLogo, resetPassword, saveBrand, saveClient, saveUser, uploadClientLogo, usePoll,
+  type AuditRow, type ClientRow, type MachineList, type ModuleDef, type UserRow,
 } from './api'
 import { ROLE_LABEL, type Me, type Role } from './auth'
 import { dateTime } from './format'
+import { DEFAULT_MENU, DEFAULT_PRIMARY, MENU_CLARO, brandWarnings, logoUrl, menuTooLight, onColor, shrinkLogo } from './brand'
 
 /* Páginas da conta mãe (Clientes, Usuários, Registros) e "Minha conta" (todos). */
 
@@ -46,6 +47,10 @@ export function ClientsPage() {
   const [errors, setErrors] = useState<string[]>([])
   const [done, setDone] = useState('')
   const [confirmOff, setConfirmOff] = useState<number | null>(null)
+  const moduleDefs = usePoll<ModuleDef[]>('/api/modules', 600000).data ?? []
+  const [modsFor, setModsFor] = useState<number | null>(null)
+  const [modsDraft, setModsDraft] = useState<string[]>([])
+  const [brandFor, setBrandFor] = useState<number | null>(null)
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setErrors([]); setDone('')
@@ -59,6 +64,17 @@ export function ClientsPage() {
   const rename = async (c: ClientRow) => {
     if (!editName.trim() || editName.trim() === c.name) { setEditing(null); return }
     if (await run(() => saveClient({ name: editName.trim() }, c.id), `Cliente renomeado para ${editName.trim()}.`)) setEditing(null)
+  }
+
+  const editingMods = data?.find((c) => c.id === modsFor) ?? null
+  const toggleMod = (key: string) =>
+    setModsDraft((d) => (d.includes(key) ? d.filter((k) => k !== key) : [...d, key]))
+  const saveMods = async () => {
+    if (!editingMods) return
+    const nomes = moduleDefs.filter((m) => modsDraft.includes(m.key)).map((m) => m.label)
+    const ok = await run(() => saveClient({ modules: modsDraft }, editingMods.id),
+      `Módulos de ${editingMods.name} salvos: ${nomes.length ? nomes.join(', ') : 'só a base'}.`)
+    if (ok) setModsFor(null)
   }
 
   return (
@@ -102,6 +118,14 @@ export function ClientsPage() {
                     <td>{c.active ? 'Ativo' : 'Desativado'}</td>
                     <td className="row-actions">
                       {editing !== c.id && <button className="btn" onClick={() => { setEditing(c.id); setEditName(c.name) }}><Pencil size={14} aria-hidden="true" />Renomear</button>}
+                      <button className="btn" aria-expanded={modsFor === c.id}
+                        onClick={() => { setErrors([]); setDone(''); setBrandFor(null); setModsFor(modsFor === c.id ? null : c.id); setModsDraft(c.modules) }}>
+                        <SlidersHorizontal size={14} aria-hidden="true" />Módulos ({c.modules.length}/{moduleDefs.length || c.modules.length})
+                      </button>
+                      <button className="btn" aria-expanded={brandFor === c.id}
+                        onClick={() => { setErrors([]); setDone(''); setModsFor(null); setBrandFor(brandFor === c.id ? null : c.id) }}>
+                        <Palette size={14} aria-hidden="true" />Aparência
+                      </button>
                       {c.active ? (confirmOff === c.id ? (
                         <span className="confirm">
                           <button className="btn danger" onClick={() => { setConfirmOff(null); run(() => saveClient({ active: false }, c.id), `Cliente ${c.name} desativado: os usuários dele não entram mais.`) }}>Desativar “{c.name}”</button>
@@ -119,9 +143,154 @@ export function ClientsPage() {
             </table>
           </div>
         )}
+        {editingMods && (
+          <fieldset className="modules-box" aria-label={`Módulos de ${editingMods.name}`}>
+            <legend>Módulos de {editingMods.name}</legend>
+            <p className="muted small">Sempre liberado: Visão geral, Temperaturas, Produção e Alarmes. Marque o que este cliente contratou.</p>
+            <div className="modules-grid">
+              {moduleDefs.map((m) => (
+                <label key={m.key} className="check">
+                  <input type="checkbox" checked={modsDraft.includes(m.key)} onChange={() => toggleMod(m.key)} />
+                  {m.label}
+                </label>
+              ))}
+            </div>
+            <div className="form-actions">
+              <button className="btn primary" onClick={saveMods}><Check size={16} aria-hidden="true" />Salvar módulos</button>
+              <button className="btn" onClick={() => setModsDraft(moduleDefs.map((m) => m.key))}>Marcar todos</button>
+              <button className="btn" onClick={() => setModsDraft([])}>Só a base</button>
+              <button className="btn" onClick={() => setModsFor(null)}>Cancelar</button>
+            </div>
+          </fieldset>
+        )}
+        {data?.find((c) => c.id === brandFor) && (
+          <BrandEditor key={brandFor} client={data.find((c) => c.id === brandFor)!}
+            onClose={() => setBrandFor(null)}
+            onSaved={(msg) => { setBrandFor(null); setErrors([]); setDone(msg); reload() }} />
+        )}
         <p className="muted small" style={{ marginBottom: 0 }}>Desativar um cliente tira o acesso de todos os usuários dele (quem estiver logado sai em até 10 s). Reativar devolve.</p>
       </div>
     </div>
+  )
+}
+
+/* ---- Aparência do cliente (logo e cores) ------------------------------------------ */
+function ColorField({ label, hint, value, fallback, onChange }: {
+  label: string; hint: string; value: string | null; fallback: string; onChange: (v: string | null) => void
+}) {
+  const [text, setText] = useState(value ?? '')
+  const id = label.replace(/\W+/g, '-').toLowerCase()
+  return (
+    <div className="brand-color">
+      <label htmlFor={`${id}-txt`}>{label}</label>
+      <div className="brand-color-row">
+        <input type="color" aria-label={`${label}: escolher`} value={value ?? fallback}
+          onChange={(e) => { setText(e.target.value); onChange(e.target.value) }} />
+        <input id={`${id}-txt`} value={text} placeholder={`${fallback} (padrão)`} maxLength={7} spellCheck={false}
+          onChange={(e) => {
+            const v = e.target.value.trim()
+            setText(v)
+            if (!v) onChange(null)
+            else if (/^#?[0-9a-fA-F]{6}$/.test(v)) onChange((v.startsWith('#') ? v : `#${v}`).toLowerCase())
+          }} />
+        <button type="button" className="btn" disabled={value === null} onClick={() => { setText(''); onChange(null) }}>Padrão</button>
+      </div>
+      <span className="muted small">{hint}</span>
+    </div>
+  )
+}
+
+function BrandEditor({ client, onClose, onSaved }: { client: ClientRow; onClose: () => void; onSaved: (msg: string) => void }) {
+  const [primary, setPrimary] = useState<string | null>(client.brand.primary)
+  const [menu, setMenu] = useState<string | null>(client.brand.menu)
+  const current = logoUrl({ ...client.brand, client_id: client.id })
+  // logo: undefined = manter o atual; null = remover; Blob = trocar
+  const [logo, setLogo] = useState<Blob | null | undefined>(undefined)
+  const [logoPreview, setLogoPreview] = useState<string | null>(null)
+  const [errors, setErrors] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [resetN, setResetN] = useState(0)  // recria os campos de cor ao voltar ao padrão
+  useEffect(() => () => { if (logoPreview) URL.revokeObjectURL(logoPreview) }, [logoPreview])
+
+  const shownLogo = logo === undefined ? current : logo === null ? null : logoPreview
+  const p = primary ?? DEFAULT_PRIMARY
+  const m = menu ?? DEFAULT_MENU
+  const warnings = brandWarnings(primary)
+  const blocked = menuTooLight(menu)
+
+  const pick = async (f: File | undefined) => {
+    if (!f) return
+    setErrors([])
+    try {
+      const blob = await shrinkLogo(f)
+      setLogo(blob)
+      setLogoPreview(URL.createObjectURL(blob))
+    } catch (e) { setErrors(messages(e)) }
+  }
+  const reset = () => { setPrimary(null); setMenu(null); setLogo(current ? null : undefined); setResetN((n) => n + 1) }
+  const save = async () => {
+    setErrors([]); setBusy(true)
+    try {
+      await saveBrand(client.id, primary, menu)
+      if (logo instanceof Blob) await uploadClientLogo(client.id, logo)
+      else if (logo === null) await deleteClientLogo(client.id)
+      const padrao = !primary && !menu && (logo === null || (logo === undefined && !current))
+      onSaved(padrao ? `${client.name} voltou ao padrão Chen Hsong.` : `Aparência de ${client.name} salva.`)
+    } catch (e) { setErrors(messages(e)) } finally { setBusy(false) }
+  }
+
+  return (
+    <fieldset className="modules-box brand-box" aria-label={`Aparência de ${client.name}`}>
+      <legend>Aparência de {client.name}</legend>
+      <p className="muted small">O que os usuários deste cliente veem: logo no menu e no Painel da fábrica, e as cores. Use “Ver como o cliente” numa máquina dele para conferir.</p>
+      <Errors list={errors} />
+      <div className="brand-grid">
+        <div className="brand-fields">
+          <div className="brand-color">
+            <span className="label">Logo</span>
+            <div className="brand-color-row">
+              <label className="btn">
+                <Upload size={14} aria-hidden="true" />Escolher logo
+                <input type="file" accept="image/png,image/jpeg" className="sr-only"
+                  onChange={(e) => { pick(e.target.files?.[0]); e.target.value = '' }} />
+              </label>
+              <button type="button" className="btn" disabled={!shownLogo} onClick={() => { setLogo(null) }}>
+                <Trash2 size={14} aria-hidden="true" />Remover logo
+              </button>
+            </div>
+            <span className="muted small">PNG ou JPG. A tela reduz para caber no menu. O menu é escuro: prefira a versão clara/branca do logo.</span>
+          </div>
+          <ColorField key={`p${resetN}`} label="Cor principal" hint="Botões, item ativo do menu e destaques." value={primary} fallback={DEFAULT_PRIMARY} onChange={setPrimary} />
+          <ColorField key={`m${resetN}`} label="Cor do menu" hint="Fundo do menu lateral. Precisa ser escura (o texto do menu é claro)." value={menu} fallback={DEFAULT_MENU} onChange={setMenu} />
+        </div>
+        <div className="brand-preview" aria-label="Prévia">
+          <div className="bp-rail" style={{ background: m }}>
+            {shownLogo ? <img src={shownLogo} alt="" /> : <span className="bp-logo-text">Chen Hsong</span>}
+            <span className="bp-item">Máquinas</span>
+            <span className="bp-item on" style={{ boxShadow: `inset 3px 0 0 ${p}` }}>Visão geral</span>
+            <span className="bp-item">Alarmes</span>
+            {(primary || menu || shownLogo) && <span className="bp-powered">powered by Chen Hsong</span>}
+          </div>
+          <div className="bp-main">
+            <span className="bp-title">Prévia</span>
+            <span className="bp-btn" style={{ background: p, color: onColor(p) }}>Botão principal</span>
+            <span className="bp-bar"><i style={{ background: p }} /></span>
+          </div>
+        </div>
+      </div>
+      {blocked && <Errors list={[MENU_CLARO]} />}
+      {warnings.length > 0 && (
+        <div className="banner warning" role="status">
+          <AlertTriangle size={18} aria-hidden="true" />
+          <div>{warnings.map((w) => <p key={w}>{w}</p>)}</div>
+        </div>
+      )}
+      <div className="form-actions">
+        <button className="btn primary" onClick={save} disabled={busy || blocked}><Check size={16} aria-hidden="true" />{busy ? 'Salvando…' : 'Salvar aparência'}</button>
+        <button className="btn" onClick={reset}><RotateCcw size={14} aria-hidden="true" />Voltar ao padrão Chen Hsong</button>
+        <button className="btn" onClick={onClose}><X size={14} aria-hidden="true" />Cancelar</button>
+      </div>
+    </fieldset>
   )
 }
 

@@ -287,6 +287,9 @@ class Fleet:
             return Em63Source(m.opcua_url, m.effective_namespace)
         if m.kind == "inovance":
             return InovanceSource(m.opcua_url, m.effective_namespace)
+        if m.kind == "chy_painel":
+            from .chy_painel import ChyPainelSource
+            return ChyPainelSource(m.opcua_url, m.effective_namespace)
         if m.kind == "ads":
             from .ads_source import AdsSource
             return AdsSource(m.ams_net_id, m.host, m.ads_port, self.settings.ads_local_net_id)

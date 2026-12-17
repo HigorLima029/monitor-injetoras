@@ -8,6 +8,7 @@ import { MachineArt } from './MachineArt'
 
 const KIND_LABEL: Record<MachineKind, string> = {
   chy: 'CHY · CHL3200',
+  chy_painel: 'CHY · painel direto (OPC-UA)',
   em63: 'B&R · Euromap 63',
   ads: 'Beckhoff · ADS',
   inovance: 'Inovance · painel Chen Hsong',
@@ -15,7 +16,7 @@ const KIND_LABEL: Record<MachineKind, string> = {
 }
 
 /** Tipos que falam OPC-UA direto (IP + porta + namespace), com Tela ao vivo por VNC. */
-const isOpc = (k: MachineKind) => k === 'chy' || k === 'em63' || k === 'inovance'
+const isOpc = (k: MachineKind) => k === 'chy' || k === 'chy_painel' || k === 'em63' || k === 'inovance'
 
 interface Draft {
   /** id do cliente; '' = em preparação (sem cliente) */
@@ -95,7 +96,7 @@ function toInput(d: Draft, orig: Draft | null): MachineInput {
   for (const k of base) if (!orig || orig[k] !== d[k]) body[k] = d[k].trim() as never
   // vínculo com o cliente; vazio = em preparação (o cliente ainda não vê a máquina)
   if (!orig || orig.client_id !== d.client_id) body.client_id = d.client_id ? +d.client_id : null
-  if (d.kind === 'chy' || d.kind === 'em63') {
+  if (d.kind === 'chy' || d.kind === 'chy_painel' || d.kind === 'em63') {
     if (changed('opcua_port')) body.opcua_port = +d.opcua_port
     if (changed('namespace')) body.namespace = d.namespace.trim() ? +d.namespace : null
     if (changed('vnc_enabled')) body.vnc_enabled = d.vnc_enabled
