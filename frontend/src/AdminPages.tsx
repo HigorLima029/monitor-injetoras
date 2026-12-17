@@ -6,7 +6,7 @@ import {
 } from './api'
 import { ROLE_LABEL, type Me, type Role } from './auth'
 import { dateTime } from './format'
-import { DEFAULT_MENU, DEFAULT_PRIMARY, brandWarnings, logoUrl, onColor, shrinkLogo } from './brand'
+import { DEFAULT_MENU, DEFAULT_PRIMARY, MENU_CLARO, brandWarnings, logoUrl, menuTooLight, onColor, shrinkLogo } from './brand'
 
 /* Páginas da conta mãe (Clientes, Usuários, Registros) e "Minha conta" (todos). */
 
@@ -215,7 +215,8 @@ function BrandEditor({ client, onClose, onSaved }: { client: ClientRow; onClose:
   const shownLogo = logo === undefined ? current : logo === null ? null : logoPreview
   const p = primary ?? DEFAULT_PRIMARY
   const m = menu ?? DEFAULT_MENU
-  const warnings = brandWarnings(primary, menu)
+  const warnings = brandWarnings(primary)
+  const blocked = menuTooLight(menu)
 
   const pick = async (f: File | undefined) => {
     if (!f) return
@@ -277,6 +278,7 @@ function BrandEditor({ client, onClose, onSaved }: { client: ClientRow; onClose:
           </div>
         </div>
       </div>
+      {blocked && <Errors list={[MENU_CLARO]} />}
       {warnings.length > 0 && (
         <div className="banner warning" role="status">
           <AlertTriangle size={18} aria-hidden="true" />
@@ -284,7 +286,7 @@ function BrandEditor({ client, onClose, onSaved }: { client: ClientRow; onClose:
         </div>
       )}
       <div className="form-actions">
-        <button className="btn primary" onClick={save} disabled={busy}><Check size={16} aria-hidden="true" />{busy ? 'Salvando…' : 'Salvar aparência'}</button>
+        <button className="btn primary" onClick={save} disabled={busy || blocked}><Check size={16} aria-hidden="true" />{busy ? 'Salvando…' : 'Salvar aparência'}</button>
         <button className="btn" onClick={reset}><RotateCcw size={14} aria-hidden="true" />Voltar ao padrão Chen Hsong</button>
         <button className="btn" onClick={onClose}><X size={14} aria-hidden="true" />Cancelar</button>
       </div>

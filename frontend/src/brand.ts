@@ -59,16 +59,19 @@ function inkOn(color: string, bg: string): string {
 }
 
 /** Avisos para a conta mãe antes de salvar (não impedem: só avisam). */
-export function brandWarnings(primary: string | null, menu: string | null): string[] {
+export function brandWarnings(primary: string | null): string[] {
   const out: string[] = []
   if (primary) {
     if (contrast(primary, onColor(primary)) < 4.5) out.push('Cor principal: o texto dos botões fica difícil de ler.')
     if (contrast(primary, PANEL_LIGHT) < 1.6) out.push('Cor principal muito clara: some no tema claro.')
     if (contrast(primary, PANEL_DARK) < 1.6) out.push('Cor principal muito escura: some no tema escuro.')
   }
-  if (menu && contrast(menu, '#c9ccd1') < 4.5) out.push('Cor do menu clara demais: o texto do menu é claro. Use uma cor escura.')
   return out
 }
+
+/** Menu claro deixa o texto do menu (claro) invisível: esse não dá para salvar. */
+export const menuTooLight = (menu: string | null) => !!menu && contrast(menu, '#c9ccd1') < 4.5
+export const MENU_CLARO = 'Cor do menu clara demais: o texto do menu é claro e some. Escolha uma cor escura.'
 
 function brandVars(b: Brand, dark: boolean): Record<string, string> {
   const v: Record<string, string> = {}
