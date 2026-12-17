@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import authz
+from . import authz, branding
 from .accounts import AccountStore, User
 from .config import settings
 from .security import totp_code
@@ -308,14 +308,18 @@ def origin_ok(headers, scheme: str) -> bool:
     return _hostport(o.netloc, o.scheme) == _hostport(host, scheme)
 
 
-def me(accounts: AccountStore, u: User) -> dict:
+def me(accounts: AccountStore, u: User, app=None) -> dict:
     client_name = ""
+    brand = None  # equipe: padrão Chen Hsong
     if u.client_id is not None:
         c = accounts.get_client(u.client_id)
         client_name = c.name if c else ""
+        if c is not None and u.role == "cliente":
+            base = branding.folder(app) if app is not None else branding.Path(settings.imagens_dir)
+            brand = {"client_id": c.id, **branding.brand_out(base, c)}
     return {"id": u.id, "username": u.username, "name": u.name, "role": u.role,
             "client_id": u.client_id, "client_name": client_name, "has_totp": u.has_totp,
-            "modules": list(authz.user_modules(accounts, u))}
+            "modules": list(authz.user_modules(accounts, u)), "brand": brand}
 
 
 # ---- dependências ---------------------------------------------------------------
@@ -394,7 +398,7 @@ def _start_session(request: Request, accounts: AccountStore, u: User) -> JSONRes
     token = accounts.create_session(u.id, ip)
     _state(request.app).limiter.success(u.username, ip)
     accounts.log("login", u, ip=ip)
-    resp = JSONResponse({"user": me(accounts, u)})
+    resp = JSONResponse({"user": me(accounts, u, request.app)})
     resp.set_cookie(COOKIE, token, httponly=True, secure=settings.cookie_secure,
                     samesite="strict", path="/")
     return resp
@@ -458,4 +462,4 @@ async def logout(request: Request):
 @router.get("/api/me")
 def get_me(request: Request):
     u = current_user(request)
-    return me(_accounts(request.app), u)
+    return me(_accounts(request.app), u, request.app)

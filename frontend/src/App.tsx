@@ -26,6 +26,7 @@ import { AuvoPage } from './AuvoPage'
 import { ComparePage } from './ComparePage'
 import { FactoryPanel } from './FactoryPanel'
 import { ModulesContext, PAGE_MODULE, ROUTE_MODULE } from './modules'
+import { BrandContext, isCustom, logoUrl, useApplyBrand, type Brand } from './brand'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
@@ -125,6 +126,12 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     if (route.kind === 'm' && current && page && page.id !== route.page) window.location.replace(machineHref(route.id, page.id))
   }, [route, current, page])
 
+  // aparência: o cliente vê a dele; a equipe vê a do cliente no "ver como o cliente"
+  const brand: Brand | null = me.role === 'cliente' ? (me.brand ?? null) : viewAsClient ? (current?.client_brand ?? null) : null
+  useApplyBrand(brand, choice)
+  const clientLogo = logoUrl(brand)
+  const brandName = me.role === 'cliente' ? me.client_name : (current?.client ?? '')
+
   const status = live?.status
   const activeCount = status?.active_alarms.length ?? 0
   // estável entre renders: os painéis refazem a busca só quando a máquina ou a visão mudam
@@ -133,8 +140,10 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   return (
     <div className="shell">
       <nav className="rail" aria-label="Seções">
-        <div className={`brand${logoOk ? ' com-logo' : ''}`}>
-          {logoOk
+        <div className={`brand${logoOk || clientLogo ? ' com-logo' : ''}`}>
+          {clientLogo
+            ? <img className="brand-logo" src={clientLogo} alt={brandName || 'Logo do cliente'} />
+            : logoOk
             ? <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={() => setLogoOk(false)} />
             : <Factory size={26} className="brand-mark" aria-hidden="true" />}
           <div><strong>Monitor de Injetoras</strong><span>{me.role === 'cliente' ? me.client_name : 'Chen Hsong'}</span></div>
@@ -200,9 +209,11 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             {THEME_TEXT[choice]}
           </button>
           <span>Somente leitura: os dados nunca alteram a máquina.</span>
+          {isCustom(brand) && <span className="powered">powered by Chen Hsong</span>}
         </div>
       </nav>
 
+      <BrandContext.Provider value={brand}>
       <main className="main">
         {route.kind === 'maquinas' && <MachinesPage me={me} />}
         {route.kind === 'moldes' && <MoldsPage me={me} />}
@@ -280,6 +291,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </>
         )}
       </main>
+      </BrandContext.Provider>
     </div>
   )
 }

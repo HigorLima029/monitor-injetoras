@@ -44,7 +44,8 @@ def test_so_mae_administra(adm, client_as):
     # o técnico vê a lista de clientes (filtro da lista de máquinas); o cliente não
     r = tec.get("/api/clients")
     assert r.status_code == 200
-    assert {"id": adm.abc, "name": "ABC", "active": True, "machines": 1, "modules": list(ALL_MODULES)} in r.json()
+    assert {"id": adm.abc, "name": "ABC", "active": True, "machines": 1, "modules": list(ALL_MODULES),
+            "brand": {"primary": None, "menu": None, "logo_v": None}} in r.json()
     assert cli.get("/api/clients").status_code == 403
 
 

@@ -10,9 +10,10 @@ Regras:
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import auth
+from . import auth, branding
 from .modules import ALL as ALL_MODULES, LABEL, MODULES
 from .accounts import MAE_PROTEGIDA, ROLES, AccountStore, Client, User
 from .config import settings
@@ -46,9 +47,11 @@ def _machine_counts(request: Request) -> dict[int, int]:
     return counts
 
 
-def _client_out(c: Client, counts: dict[int, int]) -> dict:
+def _client_out(c: Client, counts: dict[int, int], base=None) -> dict:
     return {"id": c.id, "name": c.name, "active": c.active, "machines": counts.get(c.id, 0),
-            "modules": list(c.modules)}
+            "modules": list(c.modules),
+            "brand": branding.brand_out(base, c) if base is not None else
+            {"primary": c.primary, "menu": c.menu, "logo_v": None}}
 
 
 def _user_out(acc: AccountStore, u: User) -> dict:
@@ -73,7 +76,8 @@ class ClientUpdate(BaseModel):
 def list_clients(request: Request, user: User = Depends(auth.current_user)):
     _only(user, "mae", "tecnico")
     counts = _machine_counts(request)
-    return [_client_out(c, counts) for c in _acc(request).list_clients()]
+    base = branding.folder(request.app)
+    return [_client_out(c, counts, base) for c in _acc(request).list_clients()]
 
 
 @router.post("/api/clients", status_code=201)
@@ -110,7 +114,79 @@ def update_client(id: int, body: ClientUpdate, request: Request, user: User = De
         changes.append(f"módulos do cliente {c.name}: " + "; ".join(parts))
     if changes:
         _cadastro(request, user, "; ".join(changes), client_id=c.id)
-    return _client_out(c, _machine_counts(request))
+    return _client_out(c, _machine_counts(request), branding.folder(request.app))
+
+
+# ---- aparência do cliente (logo e cores) ----------------------------------------
+class BrandIn(BaseModel):
+    primary: str | None = Field(None, max_length=20)
+    menu: str | None = Field(None, max_length=20)
+
+
+def _client_or_404(request: Request, id: int) -> Client:
+    c = _acc(request).get_client(id)
+    if c is None:
+        raise HTTPException(404, "Cliente não encontrado")
+    return c
+
+
+@router.put("/api/clients/{id}/brand")
+def set_client_brand(id: int, body: BrandIn, request: Request, user: User = Depends(auth.current_user)):
+    """Cores do cliente; null volta ao padrão Chen Hsong. Só a conta mãe."""
+    _only(user, "mae")
+    _client_or_404(request, id)
+    try:
+        c = _acc(request).set_brand(id, body.primary, body.menu)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    desc = ", ".join(f"{nome} {cor or 'padrão'}" for nome, cor in
+                     (("cor principal", c.primary), ("cor do menu", c.menu)))
+    _cadastro(request, user, f"aparência do cliente {c.name}: {desc}", client_id=c.id)
+    return _client_out(c, _machine_counts(request), branding.folder(request.app))
+
+
+@router.get("/api/clients/{id}/logo")
+def client_logo(id: int, request: Request, user: User = Depends(auth.current_user)):
+    """A equipe vê todos; o usuário cliente só o do próprio cliente (os outros: 404)."""
+    if user.role == "cliente" and user.client_id != id:
+        raise HTTPException(404, "Cliente sem logo")
+    f = branding.logo_file(branding.folder(request.app), id)
+    if f is None:
+        raise HTTPException(404, "Cliente sem logo")
+    return FileResponse(f, media_type=branding.LOGO_MEDIA[f.suffix[1:]],
+                        headers={"Cache-Control": "private, max-age=86400",
+                                 "X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/api/clients/{id}/logo")
+async def set_client_logo(id: int, request: Request, user: User = Depends(auth.current_user)):
+    """Corpo = o logo (PNG ou JPG, até 512 KB). Só a conta mãe."""
+    _only(user, "mae")
+    c = _client_or_404(request, id)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > branding.MAX_LOGO_BYTES + 16:
+            break
+    try:
+        ext = branding.check_logo(request.headers.get("content-type", ""), bytes(data))
+    except OverflowError as exc:
+        raise HTTPException(413, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    base = branding.folder(request.app)
+    branding.save_logo(base, id, ext, bytes(data))
+    _cadastro(request, user, f"logo do cliente {c.name}: enviou um novo", client_id=c.id)
+    return {"logo_v": branding.logo_version(base, id)}
+
+
+@router.delete("/api/clients/{id}/logo", status_code=204)
+def delete_client_logo(id: int, request: Request, user: User = Depends(auth.current_user)):
+    _only(user, "mae")
+    c = _client_or_404(request, id)
+    branding.remove_logo(branding.folder(request.app), id)
+    _cadastro(request, user, f"logo do cliente {c.name}: removeu (volta o da Chen Hsong)", client_id=c.id)
+    return Response(status_code=204)
 
 
 # ---- usuários ------------------------------------------------------------------

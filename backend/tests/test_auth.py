@@ -59,7 +59,7 @@ def test_login_com_cookie_seguro(client):
     me = r.json()["user"]
     assert me == {"id": me["id"], "username": "ana", "name": "Ana", "role": "tecnico",
                   "client_id": None, "client_name": "", "has_totp": False,
-                  "modules": list(ALL_MODULES)}
+                  "modules": list(ALL_MODULES), "brand": None}
     assert client.get("/api/me").json() == me
     assert client.get("/api/machines").status_code == 200
     assert "senha12345" not in r.text

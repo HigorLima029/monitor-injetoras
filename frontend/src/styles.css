@@ -853,3 +853,28 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
 .oee-settings { border: 1px solid var(--rule); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
 a.fp-card { color: inherit; text-decoration: none; }
 a.fp-card:hover { outline: 2px solid var(--rule); }
+
+/* ---- aparência do cliente (logo e cores) ---------------------------------- */
+.banner.warning { border-left-color: var(--warning); }
+.rail-foot .powered { font-size: 11px; color: var(--rail-ink); opacity: .7; letter-spacing: .02em; }
+.brand-grid { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(280px, 380px); gap: 20px; margin: 10px 0 14px; }
+@media (max-width: 760px) { .brand-grid { grid-template-columns: 1fr; } }
+.brand-fields { display: grid; gap: 16px; align-content: start; }
+.brand-color { display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.brand-color .label, .brand-color > label { font-weight: 600; color: var(--ink); }
+.brand-color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.brand-color-row input[type='color'] { width: 44px; height: 36px; padding: 2px; border: 1px solid var(--rule); border-radius: var(--radius-sm); background: var(--panel); cursor: pointer; }
+.brand-color-row input:not([type]) { width: 150px; font-family: ui-monospace, monospace; }
+.brand-color-row label.btn { cursor: pointer; }
+.brand-preview { display: grid; grid-template-columns: 150px 1fr; min-height: 210px; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
+.bp-rail { display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; color: #c9ccd1; font-size: 12px; }
+.bp-rail img { max-width: 100%; max-height: 48px; object-fit: contain; align-self: flex-start; margin-bottom: 8px; }
+.bp-logo-text { color: #fff; font-weight: 700; margin-bottom: 8px; }
+.bp-item { padding: 5px 8px; border-radius: 4px; }
+.bp-item.on { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.bp-powered { margin-top: auto; font-size: 10px; opacity: .7; }
+.bp-main { display: flex; flex-direction: column; gap: 12px; padding: 14px; background: var(--bg); align-items: flex-start; }
+.bp-title { font-weight: 600; color: var(--ink); }
+.bp-btn { padding: 7px 12px; border-radius: var(--radius-sm); font-weight: 600; font-size: 13px; }
+.bp-bar { width: 100%; height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+.bp-bar i { display: block; width: 62%; height: 100%; }

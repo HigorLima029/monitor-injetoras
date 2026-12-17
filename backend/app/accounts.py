@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import modules as modules_mod
+from .branding import normalize_color
 from .machines import MachineStore
 from .security import hash_password, new_token, password_problem, token_hash, verify_password
 
@@ -25,7 +26,8 @@ CREATE TABLE IF NOT EXISTS clients (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     active INTEGER NOT NULL DEFAULT 1,
-    modules TEXT
+    modules TEXT,
+    brand TEXT
 );
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -78,6 +80,8 @@ class Client:
     name: str
     active: bool
     modules: tuple[str, ...] = ()  # módulos liberados (além da base); ver app/modules.py
+    primary: str | None = None  # cor principal (#rrggbb); None = padrão Chen Hsong
+    menu: str | None = None  # cor do fundo do menu; ver app/branding.py
 
 
 @dataclass
@@ -113,7 +117,12 @@ def _client(r) -> Client:
         mods = modules_mod.normalize(json.loads(r[3])) if r[3] else ()
     except (ValueError, TypeError):
         mods = ()
-    return Client(r[0], r[1], bool(r[2]), mods)
+    try:
+        brand = json.loads(r[4]) if r[4] else {}
+        brand = brand if isinstance(brand, dict) else {}
+    except (ValueError, TypeError):
+        brand = {}
+    return Client(r[0], r[1], bool(r[2]), mods, brand.get("primary"), brand.get("menu"))
 
 
 def _user(r) -> User:
@@ -139,11 +148,14 @@ class AccountStore:
         self._lock = threading.Lock()
 
     def _migrate(self) -> None:
-        """Banco de antes dos módulos: ganha a coluna, e os clientes que já existiam ficam com tudo."""
+        """Banco de antes dos módulos: ganha a coluna, e os clientes que já existiam ficam com tudo.
+        Banco de antes da aparência: ganha a coluna `brand` (vazia = padrão Chen Hsong)."""
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(clients)")}
         with self._conn:
             if "modules" not in cols:
                 self._conn.execute("ALTER TABLE clients ADD COLUMN modules TEXT")
+            if "brand" not in cols:
+                self._conn.execute("ALTER TABLE clients ADD COLUMN brand TEXT")
             self._conn.execute("UPDATE clients SET modules=? WHERE modules IS NULL",
                                (json.dumps(list(modules_mod.ALL)),))
 
@@ -169,11 +181,11 @@ class AccountStore:
     def list_clients(self) -> list[Client]:
         with self._lock:
             return [_client(r) for r in self._conn.execute(
-                "SELECT id, name, active, modules FROM clients ORDER BY name COLLATE NOCASE")]
+                "SELECT id, name, active, modules, brand FROM clients ORDER BY name COLLATE NOCASE")]
 
     def get_client(self, id: int) -> Client | None:
         with self._lock:
-            r = self._conn.execute("SELECT id, name, active, modules FROM clients WHERE id=?", (id,)).fetchone()
+            r = self._conn.execute("SELECT id, name, active, modules, brand FROM clients WHERE id=?", (id,)).fetchone()
         return _client(r) if r else None
 
     def update_client(self, id: int, name: str | None = None, active: bool | None = None,
@@ -192,6 +204,15 @@ class AccountStore:
                                     json.dumps(list(mods)), id))
         except sqlite3.IntegrityError:
             raise ValueError("Já existe um cliente com esse nome.") from None
+        return self.get_client(id)
+
+    def set_brand(self, id: int, primary: str | None, menu: str | None) -> Client:
+        """Cores do cliente (#rrggbb ou None = padrão). Valida o formato."""
+        brand = {"primary": normalize_color(primary), "menu": normalize_color(menu)}
+        if self.get_client(id) is None:
+            raise KeyError(id)
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE clients SET brand=? WHERE id=?", (json.dumps(brand), id))
         return self.get_client(id)
 
     # --- usuários ---

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import admin_api, auth, authz
+from . import admin_api, auth, authz, branding
 from . import oee as oee_calc
 from . import reports
 from . import compare as compare_calc
@@ -1983,6 +1983,13 @@ async def test_machine(id: int, user: User = Depends(auth.current_user)):
     return {"online": latency is not None, "latency_ms": latency}
 
 
+def _client_brand(client_id: int | None) -> dict | None:
+    """Logo e cores do cliente da máquina (o "ver como o cliente" mostra o ambiente dele)."""
+    acc = getattr(app.state, "accounts", None)
+    c = acc.get_client(client_id) if acc is not None and client_id is not None else None
+    return {"client_id": c.id, **branding.brand_out(branding.folder(app), c)} if c else None
+
+
 @app.get("/api/machines/{id}/info")
 def info(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.current_user)):
     rt = _rt(user, id)
@@ -2003,6 +2010,7 @@ def info(id: int, as_: str = Query("", alias="as"), user: User = Depends(auth.cu
         "painel": familia_da_maquina(m),  # manuais e vídeos deste painel
         # módulos do cliente desta máquina: o "ver como o cliente" esconde o que ele não tem
         "client_modules": list(authz.client_modules(getattr(app.state, "accounts", None), m.client_id)),
+        "client_brand": _client_brand(m.client_id),
         "vnc": vnc,
         "vnc_control": (not as_client) and bool(m.vnc_control_password) and vnc,
         "zones": [{"label": z[0], "actual": z[1], "setpoint": z[2], "min": z[3], "max": z[4]}

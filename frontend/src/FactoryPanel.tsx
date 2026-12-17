@@ -4,6 +4,7 @@ import { usePoll } from './api'
 import { duration, fmt } from './format'
 import { GenericMachine } from './MachineArt'
 import { machineHref } from './routes'
+import { logoUrl, useBrand } from './brand'
 
 /**
  * Painel da fábrica: tela para deixar numa TV, no estilo dos painéis do iChen.
@@ -73,6 +74,7 @@ function Relogio() {
 }
 
 export function FactoryPanel() {
+  const brand = useBrand()
   const root = useRef<HTMLDivElement>(null)
   const [full, setFull] = useState(false)
   const data = usePoll<Factory>('/api/factory', 15000).data
@@ -94,11 +96,14 @@ export function FactoryPanel() {
   const metas = machines.filter((m) => m.order)
   const meta = metas.reduce((n, m) => n + (m.order?.planned ?? 0), 0)
   const now = Date.now() / 1000
+  const clientLogo = logoUrl(brand)
 
   return (
     <div ref={root} className={`factory-panel${full ? ' is-full' : ''}`}>
       <header className="fp-head">
-        <img className="fp-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={(e) => { e.currentTarget.style.display = 'none' }} />
+        {clientLogo
+          ? <img className="fp-logo" src={clientLogo} alt="Logo do cliente" />
+          : <img className="fp-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={(e) => { e.currentTarget.style.display = 'none' }} />}
         <h2>Painel de Monitoramento da Produção</h2>
         <div className="fp-head-right">
           <Relogio />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Brand } from './brand'
 
 export type MachineState = 'produzindo' | 'parada' | 'alarme' | 'offline'
 
@@ -75,6 +76,7 @@ export interface ClientRow {
   active: boolean
   machines: number
   modules: string[]
+  brand: Brand
 }
 
 export interface ModuleDef { key: string; label: string }
@@ -178,6 +180,8 @@ export interface Info {
   machine_id: number
   /** módulos do cliente desta máquina (para o "ver como o cliente") */
   client_modules?: string[]
+  /** logo e cores do cliente desta máquina (para o "ver como o cliente") */
+  client_brand?: Brand | null
   kind: MachineKind
   client?: string
   client_id?: number | null
@@ -600,6 +604,14 @@ export interface AuditRow {
 
 export const saveClient = (body: { name?: string; active?: boolean; modules?: string[] }, id?: number) =>
   id === undefined ? send<ClientRow>('POST', '/api/clients', body) : send<ClientRow>('PUT', `/api/clients/${id}`, body)
+export const saveBrand = (id: number, primary: string | null, menu: string | null) =>
+  send<ClientRow>('PUT', `/api/clients/${id}/brand`, { primary, menu })
+export async function uploadClientLogo(id: number, logo: Blob): Promise<void> {
+  const res = await fetch(`/api/clients/${id}/logo`, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': logo.type }, body: logo })
+  checkSession(res, `/api/clients/${id}/logo`)
+  if (!res.ok) throw new ApiError(await errorMessages(res), res.status)
+}
+export const deleteClientLogo = (id: number) => send<void>('DELETE', `/api/clients/${id}/logo`)
 export const saveUser = (body: Partial<Omit<UserRow, 'id' | 'client_name' | 'has_totp'>> & { password?: string }, id?: number) =>
   id === undefined ? send<UserRow>('POST', '/api/users', body) : send<UserRow>('PUT', `/api/users/${id}`, body)
 export const resetPassword = (id: number, password: string) => send<void>('POST', `/api/users/${id}/password`, { password })
