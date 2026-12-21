@@ -140,6 +140,41 @@ def build(kind: str, storage, store, machine, start: float, end: float, pieces_p
     raise ValueError(f"relatório desconhecido: {kind}")
 
 
+# ---- dashboard -----------------------------------------------------------
+def dashboard(storage, store, machine, start: float, end: float, pieces_per_bucket,
+              with_oee: bool = True, with_stops: bool = True) -> dict:
+    """Visão pronta do período: números, peças por hora (ou por dia, acima de 48 h), paradas por
+    motivo e OEE. Os mesmos dados dos relatórios em Excel e PDF; blocos fora dos módulos do
+    cliente vêm como None."""
+    now = time.time()
+    hourly = end - start <= 48 * 3600
+    size = 3600 if hourly else 86400
+    fmt = "%H:%M" if hourly else "%d/%m"
+    buckets = [[b, v] for b, v in pieces_per_bucket(storage, start, size) if b + size > start]
+    per_bucket = [{"t": b, "label": datetime.fromtimestamp(max(b, start)).strftime(fmt), "pieces": int(v)}
+                  for b, v in buckets]
+    bad = sum(v for _, v in storage.increments("BadProduction", start, size))
+    stops = storage.stops(start)
+    stopped = sum(max(0.0, min(st["ended"] or now, end) - max(st["started"], start)) for st in stops)
+    r = oee_calc.compute(storage, store, machine.id, start, end, now)
+    by_reason = None
+    if with_stops:
+        t = build("motivos", storage, store, machine, start, end, pieces_per_bucket)
+        by_reason = [{"reason": row[0], "minutes": row[1] or 0, "count": row[2], "planned": row[3] == "sim"}
+                     for row in t.rows]
+    return {
+        "machine": machine.name, "start": start, "end": end, "hours": round((end - start) / 3600),
+        "bucket": "hora" if hourly else "dia",
+        "kpis": {"pieces": sum(b["pieces"] for b in per_bucket), "bad": int(bad), "stops": len(stops),
+                 "stopped_min": _min(stopped) or 0, "run_min": _min(r["run_seconds"]) or 0},
+        "per_bucket": per_bucket,
+        "stops_by_reason": by_reason,
+        "oee": ({"oee": _pct(r["oee"]), "availability": _pct(r["availability"]),
+                 "performance": _pct(r["performance"]), "quality": _pct(r["quality"])} if with_oee else None),
+        "warnings": r["warnings"] if with_oee else [],
+    }
+
+
 # ---- formatos ------------------------------------------------------------
 def _br(v):
     if isinstance(v, float):

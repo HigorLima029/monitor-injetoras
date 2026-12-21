@@ -1,10 +1,11 @@
 import { FileText, Loader2, Mic, PlayCircle, Send, Sparkles, Square, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { ApiError, askAssistant, libLink, transcribeAudio, usePoll, type LibSource } from './api'
+import { ApiError, askAssistant, libLink, transcribeAudio, usePoll, type ChenPanel, type LibSource } from './api'
+import { MachineDashboard } from './MachineDashboard'
 import { micSupported, useRecorder, useSpeaker } from './useVoice'
 
-interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; fontes?: LibSource[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
+interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; fontes?: LibSource[]; paineis?: ChenPanel[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
 
 // Histórico da conversa, por máquina, guardado no navegador (sobrevive a trocar de tela e recarregar).
 // Quando houver login, passa para o servidor, por usuário.
@@ -40,13 +41,14 @@ const lerVozSalva = () => { try { return localStorage.getItem(VOZ_KEY) !== 'off'
 const TOOL_TEXT: Record<string, string> = {
   estado_atual: 'estado agora', producao: 'produção', paradas: 'paradas', oee: 'OEE', ordens: 'ordens',
   alarmes: 'alarmes', parametros_alterados: 'parâmetros', perifericos: 'periféricos',
-  manual_chen_hsong: 'manuais Chen Hsong',
+  manual_chen_hsong: 'manuais Chen Hsong', mostrar_dashboard: 'dashboard',
   comparar_maquinas: 'comparação das máquinas',
   manuais_e_videos: 'manuais e vídeos do painel',
 }
 
 const SUGESTOES = [
   'Como está a máquina agora?',
+  'Me mostra o dashboard das últimas 24 horas',
   'Quanto produziu nas últimas 8 horas?',
   'Qual motivo mais parou a máquina hoje?',
   'Qual o OEE do turno e onde está a maior perda?',
@@ -97,7 +99,7 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
     setBusy(true)
     try {
       const r = await askAssistant(history.map(({ role, content }) => ({ role, content })), machineId)
-      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, fontes: r.fontes, provider: r.provider, at: Date.now() }])
+      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, fontes: r.fontes, paineis: r.paineis, provider: r.provider, at: Date.now() }])
       if (voice && vozLigada && mounted.current) speaker.speak(r.reply)
       if (status?.limit_per_day) reloadStatus()
     } catch (err) {
@@ -191,6 +193,9 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
           {novoDia && <div className="chen-dia" role="separator"><span>{rotuloDia(m.at!)}</span></div>}
           <div className={`chen-msg ${m.role}${m.error ? ' error' : ''}`} title={hora(m.at)}>
             <div className="chen-bubble">{m.content}</div>
+            {m.paineis?.map((pn) => pn.tipo === 'dashboard' && (
+              <MachineDashboard key={`${pn.machine_id}-${pn.horas}`} machineId={pn.machine_id} hours={pn.horas} compact />
+            ))}
             {m.fontes && m.fontes.length > 0 && (
               <div className="chen-fontes">
                 {m.fontes.map((f) => (

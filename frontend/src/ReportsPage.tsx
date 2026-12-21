@@ -1,5 +1,7 @@
-import { FileDown, FileSpreadsheet, FileText } from 'lucide-react'
+import { FileDown, FileSpreadsheet, FileText, LayoutDashboard } from 'lucide-react'
 import { useState } from 'react'
+import { MachineDashboard } from './MachineDashboard'
+import type { Tokens } from './theme'
 
 const PERIODS = [{ h: 8, label: '8 h' }, { h: 24, label: '24 h' }, { h: 24 * 7, label: '7 dias' }]
 
@@ -15,8 +17,9 @@ const REPORTS: { kind: string; title: string; what: string }[] = [
 ]
 
 /** Exportar relatórios desta máquina: completo (Excel/PDF) ou um por vez (CSV/Excel/PDF). */
-export function ReportsPage({ machineName, api }: { machineName: string; api: (path: string) => string }) {
+export function ReportsPage({ machineId, machineName, api, tokens }: { machineId: number; machineName: string; api: (path: string) => string; tokens: Tokens }) {
   const [hours, setHours] = useState(24)
+  const [dash, setDash] = useState(false)
   const url = (kind: string, format: string) => api(`/export?kind=${kind}&format=${format}&hours=${hours}`)
   const link = (kind: string, format: 'csv' | 'xlsx' | 'pdf', label: string, primary = false) => (
     <a className={primary ? 'btn primary' : 'btn'} href={url(kind, format)} download>
@@ -40,6 +43,19 @@ export function ReportsPage({ machineName, api }: { machineName: string; api: (p
           ))}
         </div>
       </div>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h3>Dashboard</h3>
+          <span className="spacer" />
+          <button className={dash ? 'btn' : 'btn primary'} aria-expanded={dash} onClick={() => setDash((v) => !v)}>
+            <LayoutDashboard size={14} aria-hidden="true" />{dash ? 'Esconder dashboard' : 'Ver dashboard'}
+          </button>
+        </div>
+        {dash
+          ? <MachineDashboard machineId={machineId} hours={hours} tokens={tokens} />
+          : <p className="muted small" style={{ margin: 0 }}>Os números do período em gráficos: peças, refugo, paradas por motivo e OEE.</p>}
+      </section>
 
       <section className="panel">
         <div className="panel-head"><h3>Relatório completo</h3></div>

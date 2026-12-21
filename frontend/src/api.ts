@@ -327,8 +327,11 @@ export const savePeripheral = (machineId: number, p: PeripheralInput, id?: numbe
   id === undefined
     ? send<Peripheral>('POST', `/api/machines/${machineId}/peripherals`, p)
     : send<Peripheral>('PUT', `/api/peripherals/${id}`, p)
+/** Painel que a Senhora Chen mandou mostrar na conversa (a tela busca os dados). */
+export interface ChenPanel { tipo: 'dashboard'; machine_id: number; horas: number }
+
 export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[], machineId: number | null) =>
-  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[] }>('POST', '/api/assistant/chat', { messages, machine_id: machineId })
+  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[]; paineis?: ChenPanel[] }>('POST', '/api/assistant/chat', { messages, machine_id: machineId })
 
 // ---- manuais e vídeos de cada painel ------------------------------------
 export type LibStatus = 'aguardando' | 'transcrevendo' | 'pronto' | 'sem_transcricao'

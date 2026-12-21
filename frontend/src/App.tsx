@@ -41,7 +41,7 @@ const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render
   { id: 'producao', label: 'Produção', icon: <Package size={18} />, render: (p) => <ProductionPage {...p} /> },
   { id: 'paradas', label: 'Paradas', icon: <PauseCircle size={18} />, render: (p) => <StopsPage key={p.info.machine_id} machineId={p.info.machine_id} api={p.api} canEditReasons={isStaff(p.me) && !p.asClient} /> },
   { id: 'parametros', label: 'Parâmetros', icon: <SlidersHorizontal size={18} />, render: (p) => <ParamsPage key={p.info.machine_id} machineId={p.info.machine_id} api={p.api} /> },
-  { id: 'relatorios', label: 'Relatórios', icon: <FileDown size={18} />, render: (p) => <ReportsPage key={p.info.machine_id} machineName={p.info.machine_name} api={p.api} /> },
+  { id: 'relatorios', label: 'Relatórios', icon: <FileDown size={18} />, render: (p) => <ReportsPage key={p.info.machine_id} machineId={p.info.machine_id} machineName={p.info.machine_name} api={p.api} tokens={p.tokens} /> },
   { id: 'alarmes', label: 'Alarmes', icon: <AlertTriangle size={18} />, render: (p) => <AlarmsPage {...p} /> },
   { id: 'variaveis', label: 'Variáveis', icon: <ListTree size={18} />, render: (p) => <Variables {...p} /> },
 ]

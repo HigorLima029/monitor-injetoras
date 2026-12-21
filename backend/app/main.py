@@ -683,6 +683,20 @@ def _client_report_brand(client_id: int | None) -> tuple[bytes | None, str | Non
     return logo, c.primary, bool(logo or c.primary or c.menu)
 
 
+def _dashboard(user: User, m: Machine, hours: float) -> dict:
+    mods = set(authz.user_modules(getattr(app.state, "accounts", None), user))
+    end = time.time()
+    return reports.dashboard(_c(user, m.id).storage, _fleet().store, m, end - hours * 3600, end, _pieces_per_bucket,
+                             with_oee="oee" in mods, with_stops="paradas" in mods)
+
+
+@app.get("/api/machines/{id}/dashboard")
+def dashboard(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
+    """Relatório de dashboard da máquina (página Relatórios e Senhora Chen)."""
+    _need(user, 'relatorios', 'chen')
+    return _dashboard(user, _machine_or_404(user, id), hours)
+
+
 @app.get("/api/machines/{id}/export")
 def export(id: int, request: Request, kind: str = "completo", format: str = "xlsx",
            hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
@@ -1036,6 +1050,30 @@ def _sources(reply: str, hits: list[dict]) -> list[dict]:
     return [{k: h.get(k) for k in keep} for h in chosen.values()][:3]
 
 
+# Painéis que a Senhora Chen pediu para mostrar nesta resposta (a tela desenha; ela só escolhe).
+_PANELS: contextvars.ContextVar[list | None] = contextvars.ContextVar("panels", default=None)
+
+
+@_machine_tool
+def _tool_mostrar_dashboard(horas: float = 24) -> dict:
+    user, m = _ask_ctx()
+    h = _hours_arg(horas, 24)
+    d = _dashboard(user, m, h)
+    panels = _PANELS.get()
+    if panels is not None and not any(p.get("machine_id") == m.id and p.get("horas") == h for p in panels):
+        panels.append({"tipo": "dashboard", "machine_id": m.id, "horas": int(h) if h == int(h) else h})
+    fraco = min(d["per_bucket"], key=lambda b: b["pieces"]) if d["per_bucket"] else None
+    top = (d["stops_by_reason"] or [None])[0]
+    return {
+        "aviso": "o dashboard já foi mostrado na conversa: comente só o que chama atenção, sem repetir a tabela",
+        "periodo_h": h, "pecas": d["kpis"]["pieces"], "refugo": d["kpis"]["bad"],
+        "paradas": d["kpis"]["stops"], "tempo_parado_min": d["kpis"]["stopped_min"],
+        "intervalo": d["bucket"], "intervalo_mais_fraco": fraco and {"inicio": fraco["label"], "pecas": fraco["pieces"]},
+        "maior_motivo_de_parada": top and {"motivo": top["reason"], "minutos": top["minutes"]},
+        "oee": d["oee"],
+    }
+
+
 _H = {"type": "object", "properties": {"horas": {"type": "number", "description": "período em horas (1 a 168)"}}}
 _NONE = {"type": "object", "properties": {}}
 ASSISTANT_TOOLS = [
@@ -1061,6 +1099,7 @@ ASSISTANT_TOOLS = [
          {"type": "object", "properties": {
              "busca": {"type": "string", "description": "o que a pessoa quer saber, em palavras-chave"}},
           "required": ["busca"]}, _tool_biblioteca, has_content=lambda: _lib_has_text()),
+    Tool("mostrar_dashboard", "MOSTRA na conversa o dashboard pronto da máquina (números do período, peças por hora, paradas por motivo e OEE). Use quando pedirem dashboard, painel, gráfico ou visão geral da produção.", _H, _tool_mostrar_dashboard),
     Tool("perifericos", "Periféricos ligados à máquina (ex.: alimentador Shini): estado agora e eventos das últimas 24 h.", _NONE, _tool_perifericos),
 ]
 
@@ -1116,7 +1155,8 @@ async def assistant_chat(body: ChatIn, request: Request, user: User = Depends(au
         raise HTTPException(429, f"Você chegou ao limite de {limit} perguntas por dia para a Senhora Chen. "
                                  "Amanhã libera de novo.")
     hits: list[dict] = []
-    t_hits, t_ask = _LIB_HITS.set(hits), _ASK.set((user, m))
+    panels: list[dict] = []
+    t_hits, t_ask, t_pan = _LIB_HITS.set(hits), _ASK.set((user, m)), _PANELS.set(panels)
     try:
         reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], _machine_desc(m, user),
                                        _kb().guide())
@@ -1125,11 +1165,12 @@ async def assistant_chat(body: ChatIn, request: Request, user: User = Depends(au
     finally:
         _LIB_HITS.reset(t_hits)
         _ASK.reset(t_ask)
+        _PANELS.reset(t_pan)
     _fleet().accounts.log("assistente", user, machine_id=m.id if m else None, client_id=m.client_id if m else None,
                           ip=auth._ip(request),
                           detail=f"perguntou à Senhora Chen ({'máquina ' + m.name if m else 'sem máquina escolhida'})")
     return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider,
-            "fontes": _sources(reply.text, hits)}
+            "fontes": _sources(reply.text, hits), "paineis": panels}
 
 
 class SpeakIn(BaseModel):
