@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import admin_api, auth, authz, branding
 from . import oee as oee_calc
-from . import reports
+from . import charts, reports
 from . import compare as compare_calc
 from . import library as lib
 from .modules import MODULO_BLOQUEADO
@@ -697,6 +697,28 @@ def dashboard(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = 
     return _dashboard(user, _machine_or_404(user, id), hours)
 
 
+def _chart(user: User, m: Machine, names: list[str], hours: float, compare: bool) -> dict:
+    c = _c(user, m.id)
+    cat = charts.catalog(_zones(m, c), set(c.tags) or None)
+    picked = charts.resolve(names, cat)  # ChartError se não der
+    out = charts.build(c.storage, picked, hours, compare, _pieces_per_bucket)
+    out["machine"] = m.name
+    return out
+
+
+@app.get("/api/machines/{id}/chart")
+def chart(id: int, vars: str = Query(..., description="variáveis separadas por vírgula"),
+          hours: float = Query(8, ge=1, le=24 * 7), compare: bool = False,
+          user: User = Depends(auth.current_user)):
+    """Gráfico livre (Senhora Chen): variáveis pelo nome, período e comparação com o período anterior."""
+    _need(user, 'relatorios', 'chen')
+    m = _machine_or_404(user, id)
+    try:
+        return _chart(user, m, [v for v in vars.split(",") if v.strip()], hours, compare)
+    except charts.ChartError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/machines/{id}/export")
 def export(id: int, request: Request, kind: str = "completo", format: str = "xlsx",
            hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
@@ -1074,6 +1096,42 @@ def _tool_mostrar_dashboard(horas: float = 24) -> dict:
     }
 
 
+@_machine_tool
+def _tool_mostrar_grafico(variaveis: list | str = (), horas: float = 8, comparar_periodo_anterior: bool = False) -> dict:
+    user, m = _ask_ctx()
+    h = _hours_arg(horas, 8)
+    names = [variaveis] if isinstance(variaveis, str) else list(variaveis or [])
+    names = [x for n in names for x in str(n).split(",") if x.strip()] or ["pecas"]  # sem variável: produção
+    compare = bool(comparar_periodo_anterior)
+    try:
+        d = _chart(user, m, names, h, compare)
+    except charts.ChartError as e:
+        c = _c(user, m.id)
+        return {"erro": str(e), "disponiveis": [v.label for v in charts.catalog(_zones(m, c), set(c.tags) or None)]}
+    keys = list(dict.fromkeys(s["key"] for s in d["series"]))
+    panels = _PANELS.get()
+    spec = {"tipo": "grafico", "machine_id": m.id, "horas": int(h) if h == int(h) else h,
+            "variaveis": keys, "comparar": compare}
+    if panels is not None and spec not in panels:
+        panels.append(spec)
+    resumo = []
+    for s in (x for x in d["series"] if not x["previous"]):
+        r = {"variavel": s["label"], "unidade": s["unit"], **charts.summary(s, d["kind"])}
+        for k in ("maior_em", "menor_em"):
+            if k in r:
+                r[k] = _hm(r[k])
+        if compare:
+            prev = next(x for x in d["series"] if x["previous"] and x["key"] == s["key"])
+            ps = charts.summary(prev, d["kind"])
+            for k in ("total", "media"):
+                if k in ps:
+                    r[f"{k}_periodo_anterior"] = ps[k]
+        resumo.append(r)
+    return {"aviso": "o gráfico já foi mostrado na conversa: comente o que chama atenção, sem listar os pontos",
+            "periodo_h": h, "tipo": "barras" if d["kind"] == "bar" else "linha",
+            "intervalo_min": (d["bucket_seconds"] or 0) // 60 or None, "series": resumo}
+
+
 _H = {"type": "object", "properties": {"horas": {"type": "number", "description": "período em horas (1 a 168)"}}}
 _NONE = {"type": "object", "properties": {}}
 ASSISTANT_TOOLS = [
@@ -1099,6 +1157,16 @@ ASSISTANT_TOOLS = [
          {"type": "object", "properties": {
              "busca": {"type": "string", "description": "o que a pessoa quer saber, em palavras-chave"}},
           "required": ["busca"]}, _tool_biblioteca, has_content=lambda: _lib_has_text()),
+    Tool("mostrar_grafico", "MOSTRA na conversa um gráfico das variáveis pedidas, com o histórico real da máquina. "
+         "Variáveis pelo nome do dia a dia: 'peças', 'refugo', 'ciclo', 'temperatura do bico', 'zona 3', 'temperaturas' (todas as zonas), "
+         "'pressão de injeção', 'colchão', 'dosagem', 'óleo'... Peças/refugo saem em barras; os outros em linha; não misture os dois. "
+         "Use comparar_periodo_anterior para 'hoje x ontem' (24 h) ou 'esta semana x a anterior' (168 h). "
+         "Se a variável não existir, a resposta traz a lista das disponíveis.",
+         {"type": "object", "properties": {
+             "variaveis": {"type": "array", "items": {"type": "string"}, "description": "até 4 variáveis"},
+             "horas": {"type": "number", "description": "período em horas (1 a 168)"},
+             "comparar_periodo_anterior": {"type": "boolean"}},
+          "required": ["variaveis"]}, _tool_mostrar_grafico),
     Tool("mostrar_dashboard", "MOSTRA na conversa o dashboard pronto da máquina (números do período, peças por hora, paradas por motivo e OEE). Use quando pedirem dashboard, painel, gráfico ou visão geral da produção.", _H, _tool_mostrar_dashboard),
     Tool("perifericos", "Periféricos ligados à máquina (ex.: alimentador Shini): estado agora e eventos das últimas 24 h.", _NONE, _tool_perifericos),
 ]
