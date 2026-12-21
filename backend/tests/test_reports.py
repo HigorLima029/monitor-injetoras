@@ -36,7 +36,7 @@ def rp(tmp_path, monkeypatch, accounts, client_as):
     st.add_param_changes(now - 300, [("BackPress", 8.0, 10.5)])
     o = store.add_order(Order(None, "OP-1", "Copinho", 100, mid))
     store.start_order(o.id)
-    return SimpleNamespace(c=c, url=f"/api/machines/{mid}/export", mx=mx, mid=mid)
+    return SimpleNamespace(c=c, url=f"/api/machines/{mid}/export", mx=mx, mid=mid, cid=abc)
 
 
 def test_csv_no_formato_do_excel_brasileiro(rp):
@@ -90,3 +90,53 @@ def test_download_fica_nos_registros(rp, accounts):
 def test_numero_br_no_csv():
     t = reports.Table("producao", ["Hora", "Valor"], [["x", 12.5], ["y", 3.0], ["z", None]])
     assert reports.to_csv(t).decode("utf-8").lstrip("﻿").splitlines()[1:] == ["x;12,5", "y;3", "z;"]
+
+
+# ---- logo do cliente no PDF ---------------------------------------------------------------
+def _png(w=120, h=40):
+    """PNG pequeno de verdade (sem Pillow): faixa laranja."""
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + bytes([255, 106, 19]) * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def _pdf_info(content):
+    from pypdf import PdfReader
+    r = PdfReader(io.BytesIO(content))
+    images = sum(len(p.images) for p in r.pages)
+    text = "\n".join(p.extract_text() or "" for p in r.pages)
+    return images, text
+
+
+def test_pdf_sem_logo_fica_como_antes(rp):
+    images, text = _pdf_info(rp.c.get(rp.url + "?kind=motivos&format=pdf").content)
+    assert images == 0 and "powered by Chen Hsong" not in text
+    assert "Página 1" in text
+
+
+def test_pdf_leva_o_logo_do_cliente(rp, client_as):
+    abc = rp.cid
+    assert client_as("mae").put(f"/api/clients/{abc}/logo", content=_png(),
+                                headers={"Content-Type": "image/png"}).status_code == 200
+    for who in (rp.c, client_as("tecnico")):  # o cliente e a equipe recebem o mesmo PDF
+        images, text = _pdf_info(who.get(rp.url + "?kind=completo&format=pdf").content)
+        assert images >= 1, "o logo do cliente deveria estar no PDF"
+        assert "powered by Chen Hsong" in text
+
+
+def test_pdf_com_logo_quebrado_nao_falha():
+    body = reports.to_pdf("M", "período", [reports.Table("x", ["A"], [[1]], title="T")],
+                          logo=b"\x89PNG\r\n\x1a\nlixo", powered_by=True)
+    assert body[:4] == b"%PDF"
+
+
+def test_pdf_mostra_e_comercial_e_sinais_como_texto():
+    t = [reports.Table("x", ["Motivo"], [["molde <A> & B"]], title="Paradas & ajustes")]
+    from pypdf import PdfReader
+    text = PdfReader(io.BytesIO(reports.to_pdf("JM208 B&R", "ABC & Cia", t))).pages[0].extract_text()
+    assert "JM208 B&R" in text and "B&R;" not in text
+    assert "molde <A> & B" in text and "Paradas & ajustes" in text
