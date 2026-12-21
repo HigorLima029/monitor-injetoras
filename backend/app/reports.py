@@ -196,29 +196,70 @@ def to_xlsx(tables: list[Table]) -> bytes:
     return out.getvalue()
 
 
-def to_pdf(machine_name: str, period: str, tables: list[Table]) -> bytes:
+def _logo_flowable(logo: bytes | None, max_w: float, max_h: float):
+    """O logo do cliente no tamanho certo (sem distorcer), ou None se faltar ou não abrir."""
+    if not logo:
+        return None
+    from reportlab.lib.utils import ImageReader
+    from reportlab.platypus import Image
+    try:
+        w, h = ImageReader(io.BytesIO(logo)).getSize()
+    except Exception:  # arquivo quebrado: o relatório sai sem logo, mas sai
+        return None
+    if not w or not h:
+        return None
+    k = min(max_w / w, max_h / h)
+    img = Image(io.BytesIO(logo), width=w * k, height=h * k)
+    img.hAlign = "LEFT"
+    return img
+
+
+def to_pdf(machine_name: str, period: str, tables: list[Table], logo: bytes | None = None,
+           accent: str | None = None, powered_by: bool = False) -> bytes:
+    """PDF do relatório. Com `logo` (o do cliente), ele vai no topo; `powered_by` põe
+    "powered by Chen Hsong" no rodapé; `accent` (#rrggbb) é a cor da linha sob o título."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table as RTable, TableStyle
+    from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table as RTable, TableStyle
+
+    from xml.sax.saxutils import escape as esc  # o Paragraph lê marcação: "B&R" precisa virar texto
 
     styles = getSampleStyleSheet()
     small = styles["BodyText"].clone("small", fontSize=8, leading=10)
     out = io.BytesIO()
     doc = SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
-                            topMargin=12 * mm, bottomMargin=12 * mm, title=f"Relatório {machine_name}")
-    story = [Paragraph(f"Relatório de produção — {machine_name}", styles["Title"]),
-             Paragraph(period, styles["BodyText"]), Spacer(1, 6 * mm)]
+                            topMargin=12 * mm, bottomMargin=16 * mm, title=f"Relatório {machine_name}")
+
+    def footer(canvas, d):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(colors.HexColor("#6B7280"))
+        canvas.drawString(12 * mm, 8 * mm, f"Página {d.page}")
+        if powered_by:
+            canvas.drawRightString(d.pagesize[0] - 12 * mm, 8 * mm, "powered by Chen Hsong")
+        canvas.restoreState()
+
+    story = []
+    img = _logo_flowable(logo, 60 * mm, 18 * mm)
+    if img is not None:
+        story += [img, Spacer(1, 4 * mm)]
+    story += [Paragraph(f"Relatório de produção — {esc(machine_name)}", styles["Title"]),
+              Paragraph(esc(period), styles["BodyText"])]
+    if accent:
+        story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor(accent),
+                                spaceBefore=2 * mm, spaceAfter=0))
+    story.append(Spacer(1, 6 * mm))
     max_rows = 200  # PDF é para ler: listas longas ficam no Excel
     for t in tables:
-        story.append(Paragraph(t.title, styles["Heading2"]))
+        story.append(Paragraph(esc(t.title), styles["Heading2"]))
         if not t.rows:
             story += [Paragraph("Nada no período.", small), Spacer(1, 4 * mm)]
             continue
-        data = [[Paragraph(f"<b>{c}</b>", small) for c in t.columns]]
+        data = [[Paragraph(f"<b>{esc(c)}</b>", small) for c in t.columns]]
         for row in t.rows[:max_rows]:
-            data.append([Paragraph(str(_br(v)), small) for v in row])
+            data.append([Paragraph(esc(str(_br(v))), small) for v in row])
         tbl = RTable(data, repeatRows=1, hAlign="LEFT")
         tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E3E8EC")),
@@ -230,5 +271,5 @@ def to_pdf(machine_name: str, period: str, tables: list[Table]) -> bytes:
         if len(t.rows) > max_rows:
             story.append(Paragraph(f"Mostrando {max_rows} de {len(t.rows)} linhas. A lista completa está no Excel.", small))
         story.append(Spacer(1, 5 * mm))
-    doc.build(story)
+    doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return out.getvalue()

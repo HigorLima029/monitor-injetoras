@@ -671,6 +671,18 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", t).strip("-") or "maquina"
 
 
+def _client_report_brand(client_id: int | None) -> tuple[bytes | None, str | None, bool]:
+    """Logo e cor do cliente para o PDF: (logo, cor principal, tem aparência própria?).
+    O relatório é da máquina do cliente, então leva a cara dele quem quer que baixe."""
+    acc = getattr(app.state, "accounts", None)
+    c = acc.get_client(client_id) if acc is not None and client_id is not None else None
+    if c is None:
+        return None, None, False
+    f = branding.logo_file(branding.folder(app), c.id)
+    logo = f.read_bytes() if f else None
+    return logo, c.primary, bool(logo or c.primary or c.menu)
+
+
 @app.get("/api/machines/{id}/export")
 def export(id: int, request: Request, kind: str = "completo", format: str = "xlsx",
            hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
@@ -697,7 +709,9 @@ def export(id: int, request: Request, kind: str = "completo", format: str = "xls
     elif format == "xlsx":
         body = reports.to_xlsx(tables)
     else:
-        body = reports.to_pdf(m.name, f"{client} · {period}" if client else period, tables)
+        logo, accent, custom = _client_report_brand(m.client_id)
+        body = reports.to_pdf(m.name, f"{client} · {period}" if client else period, tables,
+                              logo=logo, accent=accent, powered_by=custom)
     titulo = "completo" if kind == "completo" else reports.KINDS[kind]
     _fleet().accounts.log("relatorio", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
                           detail=f"baixou o relatório {titulo} da máquina {m.name} ({_FORMAT_NAME[format]}, {period})")
