@@ -8,7 +8,7 @@ const KEYS = [
 ] as const
 export type Tokens = Record<(typeof KEYS)[number], string>
 
-function read(): Tokens {
+export function read(): Tokens {
   const css = getComputedStyle(document.documentElement)
   return Object.fromEntries(KEYS.map((k) => [k, css.getPropertyValue(`--${k}`).trim()])) as Tokens
 }
