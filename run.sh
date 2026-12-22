@@ -6,9 +6,13 @@ cd "$(dirname "$0")"
 
 [ -f .env ] || cp .env.example .env
 
-# Python: no Windows (Git Bash) o comando costuma ser "python" e o "python3" pode ser só o atalho da loja
-PY=python3
-"$PY" -c "" 2>/dev/null || PY=python
+# Python: no Windows (Git Bash) o certo é "python"; o "python3" costuma ser o da Microsoft Store,
+# que falha ao criar a venv (ensurepip). No Linux, "python3".
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) PY=python ;;
+  *) PY=python3 ;;
+esac
+"$PY" -c "" 2>/dev/null || PY=python3
 [ -d backend/.venv ] || "$PY" -m venv backend/.venv
 # a venv do Windows guarda os programas em Scripts/ (no Linux, em bin/)
 if [ -d backend/.venv/Scripts ]; then VBIN=.venv/Scripts; else VBIN=.venv/bin; fi
