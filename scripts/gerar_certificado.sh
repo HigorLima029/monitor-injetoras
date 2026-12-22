@@ -41,7 +41,8 @@ umask 077
 tmpkey="$(mktemp "$dir/.key.XXXXXX")"
 tmpcert="$(mktemp "$dir/.cert.XXXXXX")"
 trap 'rm -f "$tmpkey" "$tmpcert"' EXIT
-openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=monitor-injetoras" \
+# MSYS_NO_PATHCONV: no Git Bash do Windows o "/CN=..." viraria um caminho de pasta
+MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=monitor-injetoras" \
   -addext "subjectAltName=$san" -keyout "$tmpkey" -out "$tmpcert" 2>/dev/null
 chmod 600 "$tmpkey"
 chmod 644 "$tmpcert"
