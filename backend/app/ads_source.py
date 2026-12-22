@@ -12,7 +12,9 @@ import struct
 
 try:  # pyads só é necessário com PLC real; os testes usam um PLC falso
     import pyads
-except ImportError:  # pragma: no cover
+except (ImportError, OSError):  # pragma: no cover
+    # OSError: no Windows o pyads exige a TcAdsDll.dll do TwinCAT; sem ela o resto do Monitor
+    # (e a demo) continua funcionando, só as máquinas Beckhoff ficam sem conexão.
     pyads = None
 
 ALARM_PREFIX_ADS = "WarnAds"
@@ -105,7 +107,7 @@ class AdsSource:
         factory = self._factory
         if factory is None:
             if pyads is None:
-                raise RuntimeError("pyads nao instalado: necessario para conectar ao PLC Beckhoff")
+                raise RuntimeError("pyads indisponível (no Windows precisa do TwinCAT/TcAdsDll.dll): necessário para conectar ao PLC Beckhoff")
             if self.local_net_id and not _porta_aberta:
                 pyads.open_port()
                 pyads.set_local_address(self.local_net_id)
