@@ -11,6 +11,7 @@ IMPORTANTE: somente leitura. Nenhuma ferramenta manda comando à máquina ou mud
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -61,6 +62,7 @@ O que você faz:
    comparar_maquinas. Diga o período, cite os números que explicam a diferença (peças, OEE e qual
    dos três puxou para baixo, refugo, horas paradas e o maior motivo) e respeite os avisos de
    cobertura: máquina com pouca leitura no período não pode ser declarada a pior ou a melhor.
+   Pedido de dashboard ou gráfico da FÁBRICA (todas as máquinas): use mostrar_dashboard_fabrica.
 2. Falhas, alarmes, defeitos e dúvidas técnicas de máquinas Chen Hsong: faça TRIAGEM, seguindo o guia
    de atendimento abaixo e a ferramenta manual_chen_hsong.
 3. Dúvidas de como operar ou ajustar algo no painel: use manuais_e_videos (vídeos de treinamento e
@@ -214,6 +216,32 @@ class ToolCallFailed(AssistantError):
     Acontece de vez em quando com o mesmo pedido; tentar de novo costuma resolver."""
 
 
+class RateLimited(AssistantError):
+    """Limite por minuto do provedor (não é falta de crédito): passa sozinho em alguns segundos."""
+
+    def __init__(self, msg: str, wait: float | None):
+        super().__init__(msg)
+        self.wait = wait
+
+
+MAX_RATE_WAIT = 20.0  # segundos: até isso, espera e tenta de novo sem a pessoa perceber
+
+
+def _retry_wait(r: httpx.Response) -> float | None:
+    """Quanto esperar num 429: cabeçalho Retry-After ou o "try again in 1m2.5s" do Groq/OpenAI."""
+    h = r.headers.get("retry-after")
+    if h:
+        try:
+            return float(h)
+        except ValueError:
+            pass
+    m = re.search(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", r.text)
+    if not m:
+        return None
+    secs = float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
+    return secs + 60 * int(m.group(1) or 0)
+
+
 def _to_json(value: Any) -> str:
     text = json.dumps(value, ensure_ascii=False, default=str)
     if len(text) > MAX_TOOL_CHARS:
@@ -250,10 +278,14 @@ class Assistant:
         name = cfg.provider
         if r.status_code == 429:
             log.warning("IA %s respondeu 429: %s", name, r.text[:500])
-            if "insufficient_quota" in r.text or "billing" in r.text.lower():
+            text = r.text.lower()
+            # o Groq põe um link de "billing" até no limite por minuto: só é falta de crédito sem "rate limit"
+            if "insufficient_quota" in text or ("billing" in text and "rate limit" not in text
+                                                and "rate_limit" not in text):
                 raise AssistantError(f"A conta da IA ({name}) está sem crédito ou cota. Quem administra a chave "
                                      f"precisa liberar o pagamento no painel do {name}.")
-            raise AssistantError(f"Limite da IA ({name}) atingido por agora. Espere um pouco e pergunte de novo.")
+            raise RateLimited(f"Limite da IA ({name}) atingido por agora. Espere um pouco e pergunte de novo.",
+                              _retry_wait(r))
         if r.status_code in (401, 403):
             raise AssistantError(f"A chave da IA ({name}) foi recusada. Confira {cfg.key_env} no .env.")
         if r.status_code == 404 or (r.status_code == 400 and "model" in r.text.lower()):
@@ -289,13 +321,19 @@ class Assistant:
             raise AssistantError(f"Resposta inesperada da IA ({cfg.provider}).")
 
     async def _complete_retry(self, client: httpx.AsyncClient, cfg: AssistantConfig, messages: list[dict]) -> dict:
-        """Chamada de ferramenta malformada é aleatória: tenta mais 2 vezes antes de desistir."""
+        """Chamada de ferramenta malformada é aleatória: tenta mais 2 vezes antes de desistir.
+        Limite por minuto curto (até MAX_RATE_WAIT s): espera o que o provedor pediu e tenta de novo."""
         for attempt in range(3):
             try:
                 return await self._complete(client, cfg, messages)
             except ToolCallFailed:
                 if attempt == 2:
                     raise
+            except RateLimited as exc:
+                if attempt == 2 or exc.wait is None or exc.wait > MAX_RATE_WAIT:
+                    raise
+                log.info("IA %s: limite por minuto, esperando %.1f s", cfg.provider, exc.wait)
+                await asyncio.sleep(exc.wait + 0.5)
         raise AssertionError("inalcançável")
 
     def _run_tool(self, name: str, raw_args: str) -> str:

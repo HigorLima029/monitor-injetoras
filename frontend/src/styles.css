@@ -899,3 +899,4 @@ a.fp-card:hover { outline: 2px solid var(--rule); }
 .chen-msg .dash { width: min(640px, 100%); margin-top: 6px; }
 .chen-msg .free-chart { width: min(640px, 100%); margin-top: 6px; }
 .free-chart h3 { margin: 0 0 2px; font-size: 15px; }
+.chen-msg .chen-fabrica { width: min(900px, 100%); margin-top: 6px; }

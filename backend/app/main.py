@@ -965,17 +965,55 @@ def _tool_perifericos() -> dict:
     }
 
 
+def _period_arg(periodo, default: str = "7d") -> str:
+    p = str(periodo or default).lower().replace(" ", "")
+    p = {"dia": "hoje", "24": "24h", "7": "7d", "semana": "7d", "30": "30d", "mes": "30d", "mês": "30d"}.get(p, p)
+    return p if p in compare_calc.PERIODS else default
+
+
 def _tool_comparar(periodo: str = "7d") -> dict:
     """Só as máquinas que quem perguntou enxerga (cliente: as dele)."""
     ctx = _ASK.get()
-    p = str(periodo or "7d").lower().replace(" ", "")
-    p = {"dia": "hoje", "24": "24h", "7": "7d", "semana": "7d", "30": "30d", "mes": "30d", "mês": "30d"}.get(p, p)
-    if p not in compare_calc.PERIODS:
-        p = "7d"
+    p = _period_arg(periodo)
     fleet = _fleet()
     visible = [m for m in fleet.store.list() if ctx is not None and _visible(ctx[0], m)]
     return compare_calc.ranking_summary(compare_calc.compare(
         fleet, p, machines=visible, client_of=lambda m: _client_name(fleet, m.client_id)))
+
+
+def _tool_mostrar_fabrica(periodo: str = "24h") -> dict:
+    """Dashboard da fábrica na conversa: produção ao longo do tempo e paradas por motivo, somando as
+    máquinas que quem perguntou enxerga. A tela desenha; aqui vai o resumo para ela comentar."""
+    ctx = _ASK.get()
+    if ctx is None:
+        return {"erro": "sem usuário na conversa"}
+    user = ctx[0]
+    if "comparar" not in set(authz.user_modules(getattr(app.state, "accounts", None), user)):
+        return {"erro": "o dashboard da fábrica faz parte do módulo Comparar, que não está liberado para este cliente"}
+    p = _period_arg(periodo, "24h")
+    fleet = _fleet()
+    visible = [m for m in fleet.store.list() if _visible(user, m)]
+    prod = compare_calc.production_timeline(fleet, p, visible)
+    stops = compare_calc.stops_by_reason(fleet, p, visible)
+    names = {m["id"]: m["name"] for m in stops["machines"]}
+    panels = _PANELS.get()
+    spec = {"tipo": "fabrica", "periodo": p}
+    if panels is not None and spec not in panels:
+        panels.append(spec)
+    best = max(prod["buckets"], key=lambda b: sum(b["pieces"].values()), default=None)
+    fmt_t = (lambda t: datetime.fromtimestamp(t).strftime("%d/%m")) if prod["bucket"] == "dia" else _hm
+    return {
+        "aviso": "o dashboard da fábrica já foi mostrado na conversa: comente o que chama atenção, sem listar tudo",
+        "periodo": compare_calc.PERIODS[p],
+        "pecas": sum(m["pieces"] for m in prod["machines"]),
+        "producao_por_maquina": [{"maquina": m["name"], "pecas": m["pieces"]} for m in prod["machines"]],
+        f"{prod['bucket']}_que_mais_produziu": best and {"inicio": fmt_t(best["t"]), "pecas": sum(best["pieces"].values())},
+        "maiores_motivos_de_parada": [
+            {"motivo": r["label"], "minutos": r["minutes"], "vezes": r["count"], "planejada": r["planned"],
+             "maquina_que_mais_parou": names.get(int(max(r["by_machine"], key=r["by_machine"].get)), "")}
+            for r in stops["reasons"][:5]],
+        "minutos_sem_comunicacao": stops["no_comm_minutes"],
+    }
 
 
 _KB: dict[str, KnowledgeBase] = {}
@@ -1148,6 +1186,10 @@ ASSISTANT_TOOLS = [
          {"type": "object", "properties": {
              "periodo": {"type": "string", "enum": ["hoje", "24h", "7d", "30d"], "description": "período (padrão 7d)"}}},
          _tool_comparar),
+    Tool("mostrar_dashboard_fabrica", "MOSTRA na conversa o dashboard da FÁBRICA (todas as máquinas que a pessoa enxerga): produção ao longo do período, uma cor por máquina, e paradas por motivo somando as máquinas. Use para 'dashboard da fábrica', 'como foi a fábrica', 'gráfico de todas as máquinas'. Para uma máquina só, use mostrar_dashboard.",
+         {"type": "object", "properties": {
+             "periodo": {"type": "string", "enum": ["hoje", "24h", "7d", "30d"], "description": "período (padrão 24h)"}}},
+         _tool_mostrar_fabrica),
     Tool("manual_chen_hsong", "Busca na base técnica da Chen Hsong: alarmes B&R SmartMold 9 e Inovance ES810, triagem por sintoma e catálogos (DM III, FOCUS SVP/2, JM MK6, MK6 Large, MK6 PRO, MK6.6/BR, JM-PET, SM TP, SPARK AE/EH, SPEED Servo, UPVC). Devolve trechos com documento e página.",
          {"type": "object", "properties": {
              "busca": {"type": "string", "description": "palavras-chave: código e texto do alarme, sintoma, peça ou especificação"},
