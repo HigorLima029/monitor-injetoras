@@ -1667,6 +1667,20 @@ def compare_production(period: str = "24h", client_id: int | None = None, user: 
         raise HTTPException(422, str(exc))
 
 
+@app.get("/api/compare/stops")
+def compare_stops(period: str = "24h", client_id: int | None = None, user: User = Depends(auth.current_user)):
+    """Tempo parado da fábrica por motivo, somando as máquinas (gráfico do Comparar)."""
+    _need(user, 'comparar')
+    fleet = _fleet()
+    machines = [m for m in fleet.store.list() if _visible(user, m)]
+    if client_id is not None and user.role != "cliente":
+        machines = [m for m in machines if m.client_id == client_id]
+    try:
+        return compare_calc.stops_by_reason(fleet, period, machines)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 # ---- painel da fábrica (TV): todas as máquinas que a pessoa vê ---------------------------------
 def _weighted(rows: list[dict], key: str, weight) -> float | None:
     pairs = [(r[key], weight(r)) for r in rows if r.get(key) is not None and weight(r) > 0]

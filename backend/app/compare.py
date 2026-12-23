@@ -208,3 +208,59 @@ def production_timeline(mgr, period: str, machines, now: float | None = None) ->
         "machines": [{"id": i, "name": names[i], "pieces": round(totals.get(i, 0))} for i in order],
         "buckets": [{"t": t, "pieces": {k: round(v) for k, v in buckets[t].items()}} for t in sorted(buckets)],
     }
+
+
+def stops_by_reason(mgr, period: str, machines, now: float | None = None) -> dict:
+    """Tempo parado da fábrica por motivo, somando as máquinas (com quanto cada uma contribuiu).
+    "Sem comunicação" fica de fora do gráfico (é a máquina desligada da rede, não parada de
+    produção) e vem só como total à parte."""
+    now = time.time() if now is None else now
+    start, end, label = window(period, now)
+    store = mgr.store
+    labels = store.reason_labels()
+    planned = store.planned_reason_codes()
+    mdir = Path(getattr(mgr.settings, "machines_dir", "data/machines"))
+    agg: dict[str, dict] = {}
+    names: dict[int, str] = {}
+    no_comm = 0.0
+    for m in machines:
+        storage = mgr.storage_of(m.id)
+        opened = None
+        if storage is None:
+            path = mdir / f"{m.id}.db"
+            if not path.exists():
+                continue
+            storage = opened = Storage(str(path))
+        try:
+            stops = storage.stops(start)
+        finally:
+            if opened is not None:
+                opened.close()
+        names[m.id] = m.name
+        for s in stops:
+            dur = max(0.0, min(s["ended"] or now, end) - max(s["started"], start))
+            if dur <= 0:
+                continue
+            code = s["reason"] or ""
+            if code == oee_calc.NO_COMM:
+                no_comm += dur
+                continue
+            r = agg.setdefault(code, {"code": code, "label": labels.get(code, code) if code else "Sem motivo",
+                                      "planned": code in planned, "seconds": 0.0, "count": 0, "by_machine": {}})
+            r["seconds"] += dur
+            r["count"] += 1
+            r["by_machine"][str(m.id)] = r["by_machine"].get(str(m.id), 0.0) + dur
+    reasons = sorted(agg.values(), key=lambda r: -r["seconds"])
+    total_by_machine: dict[int, float] = {}
+    for r in reasons:
+        for k, v in r["by_machine"].items():
+            total_by_machine[int(k)] = total_by_machine.get(int(k), 0) + v
+    order = sorted(names, key=lambda i: (-total_by_machine.get(i, 0), names[i]))
+    return {
+        "period": period, "label": label, "start": start, "end": end,
+        "machines": [{"id": i, "name": names[i], "minutes": round(total_by_machine.get(i, 0) / 60, 1)} for i in order],
+        "reasons": [{"code": r["code"], "label": r["label"], "planned": r["planned"], "count": r["count"],
+                     "minutes": round(r["seconds"] / 60, 1),
+                     "by_machine": {k: round(v / 60, 1) for k, v in r["by_machine"].items()}} for r in reasons],
+        "no_comm_minutes": round(no_comm / 60, 1),
+    }
