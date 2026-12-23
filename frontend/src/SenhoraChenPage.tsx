@@ -65,7 +65,7 @@ const SUGESTOES = [
 ]
 
 /** Senhora Chen: perguntas sobre esta máquina (e comparação com as outras que a pessoa vê). Só leitura. */
-export function SenhoraChenPage({ machineName, machineId, userId }: { machineName: string; machineId: number; userId: number }) {
+export function SenhoraChenPage({ machineName, machineId, userId }: { machineName: string | null; machineId: number | null; userId: number }) {
   const { data: status, reload: reloadStatus } = usePoll<Status>('/api/assistant/status', 60000)
   const key = histKey(userId, machineId)
   const [msgs, setMsgsState] = useState<Msg[]>(() => lerHistorico(key))
@@ -155,7 +155,11 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
         <span className="chen-avatar" aria-hidden="true"><Sparkles size={22} /></span>
         <div>
           <h2 className="chen-title">Senhora Chen <span className="chen-beta">teste</span></h2>
-          <p className="muted small">Pergunte sobre a produtividade de <b>{machineName}</b>. Ela só lê os dados do Monitor, nunca mexe na máquina.
+          <p className="muted small">
+            {machineName
+              ? <>Pergunte sobre a produtividade de <b>{machineName}</b>.</>
+              : <>Pergunte sobre a fábrica toda (dashboard da fábrica, comparar máquinas) ou tire dúvidas técnicas. Para os dados de uma máquina, escolha a máquina acima.</>}
+            {' '}Ela só lê os dados do Monitor, nunca mexe na máquina.
             {status?.limit_per_day ? ` Hoje: ${status.used_today ?? 0} de ${status.limit_per_day} perguntas.` : ''}</p>
         </div>
         <span className="spacer" />
@@ -204,7 +208,7 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
             {m.fontes && m.fontes.length > 0 && (
               <div className="chen-fontes">
                 {m.fontes.map((f) => (
-                  <a key={`${f.id}-${f.segundos ?? f.pagina ?? ''}`} className="chip-btn" href={libLink(machineId, f)}>
+                  <a key={`${f.id}-${f.segundos ?? f.pagina ?? ''}`} className="chip-btn" href={machineId != null ? libLink(machineId, f) : undefined}>
                     {f.tipo === 'video' ? <PlayCircle size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
                     {f.tipo === 'video' ? 'Assistir' : 'Abrir'}: {f.titulo}{f.minuto ? ` · ${f.minuto}` : f.pagina ? ` · p. ${f.pagina}` : ''}
                   </a>

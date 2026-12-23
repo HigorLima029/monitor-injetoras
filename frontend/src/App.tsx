@@ -23,6 +23,7 @@ import { ReportsPage } from './ReportsPage'
 import { SenhoraChenPage } from './SenhoraChenPage'
 import { BibliotecaPage } from './BibliotecaPage'
 import { AuvoPage } from './AuvoPage'
+import { ChenHome } from './ChenHome'
 import { ComparePage } from './ComparePage'
 import { FactoryPanel } from './FactoryPanel'
 import { ModulesContext, PAGE_MODULE, ROUTE_MODULE } from './modules'
@@ -173,6 +174,11 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
               <BarChart3 size={18} />Comparar
             </a>
           )}
+          {temRota('chen') && (
+            <a href="#/chen" aria-current={route.kind === 'chen' ? 'page' : undefined}>
+              <Sparkles size={18} />Senhora Chen
+            </a>
+          )}
           {staff && (
             <a href="#/auvo" aria-current={route.kind === 'auvo' ? 'page' : undefined}>
               <Wrench size={18} />Auvo
@@ -221,6 +227,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         {route.kind === 'ordens' && <OrdersPage />}
         {route.kind === 'auvo' && staff && <AuvoPage />}
         {route.kind === 'comparar' && <ComparePage tokens={tokens} staff={staff} />}
+        {route.kind === 'chen' && <ChenHome userId={me.id} showClient={staff} />}
         {route.kind === 'fabrica' && <FactoryPanel />}
 
         {route.kind === 'conta' && <MyAccountPage me={me} />}
