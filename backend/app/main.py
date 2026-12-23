@@ -1653,6 +1653,20 @@ def compare_machines(period: str = "7d", client_id: int | None = None, user: Use
         raise HTTPException(422, str(exc))
 
 
+@app.get("/api/compare/production")
+def compare_production(period: str = "24h", client_id: int | None = None, user: User = Depends(auth.current_user)):
+    """Peças da fábrica ao longo do período, por máquina (gráfico empilhado do Comparar)."""
+    _need(user, 'comparar')
+    fleet = _fleet()
+    machines = [m for m in fleet.store.list() if _visible(user, m)]
+    if client_id is not None and user.role != "cliente":
+        machines = [m for m in machines if m.client_id == client_id]
+    try:
+        return compare_calc.production_timeline(fleet, period, machines)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 # ---- painel da fábrica (TV): todas as máquinas que a pessoa vê ---------------------------------
 def _weighted(rows: list[dict], key: str, weight) -> float | None:
     pairs = [(r[key], weight(r)) for r in rows if r.get(key) is not None and weight(r) > 0]

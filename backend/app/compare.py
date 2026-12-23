@@ -10,7 +10,7 @@ Somente leitura.
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import oee as oee_calc
@@ -128,4 +128,83 @@ def ranking_summary(data: dict) -> dict:
         "ranking_pecas": [r["name"] for r in by_pieces],
         "maquinas": brief,
         "sem_historico": data["without_history"],
+    }
+
+
+def _pieces_by_hour(storage, store, machine_id: int, start: float, end: float) -> dict[float, float]:
+    """Peças por hora com a mesma conta do OEE (ciclos x cavidades do molde montado em cada
+    trecho; sem molde, 1 por ciclo), para o gráfico bater com o total do Comparar."""
+    segs = []  # (início, fim, cavidades) cobrindo [start, end]
+    for m in store.mold_history(machine_id, limit=500):
+        a, b = max(m["mounted_at"], start), min(m["removed_at"] or end, end)
+        if b > a:
+            segs.append((a, b, max(1, int(m["active_cavities"] or 1))))
+    segs.sort()
+    full, t = [], start
+    for a, b, cav in segs + [(end, end, 1)]:
+        if a > t:
+            full.append((t, a, 1))
+        if b > a:
+            full.append((a, b, cav))
+        t = max(t, b)
+    hourly = {b: v for b, v in storage.increments(oee_calc.COUNT_TAG, start, 3600)}
+    out: dict[float, float] = {}
+    h = start // 3600 * 3600
+    while h < end:
+        a, b = max(h, start), min(h + 3600, end)
+        parts = [(max(a, s0), min(b, s1), cav) for s0, s1, cav in full if s0 < b and s1 > a]
+        if a == h and b == h + 3600 and len(parts) == 1:
+            v = hourly.get(h, 0.0) * parts[0][2]  # hora inteira com um molde só: conta rápida
+        else:  # hora cortada (início do período ou troca de molde): conta exata de cada pedaço
+            v = sum(oee_calc.increase(storage, oee_calc.COUNT_TAG, x, y) * cav for x, y, cav in parts)
+        if v:
+            out[h] = v
+        h += 3600
+    return out
+
+
+def production_timeline(mgr, period: str, machines, now: float | None = None) -> dict:
+    """Peças da fábrica ao longo do período, por máquina (para o gráfico empilhado do Comparar).
+    Hoje e 24 h: por hora. 7 e 30 dias: por dia, começando à meia-noite local. Os intervalos sem
+    peças também vêm (vazios), para o eixo do tempo ficar contínuo."""
+    now = time.time() if now is None else now
+    start, end, label = window(period, now)
+    daily = period in ("7d", "30d")
+
+    def key_of(ts: float) -> float:
+        if daily:
+            return datetime.fromtimestamp(ts).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        return ts // 3600 * 3600
+
+    buckets: dict[float, dict[str, float]] = {}
+    k = key_of(start)
+    while k < end:
+        buckets[k] = {}
+        k = (datetime.fromtimestamp(k) + timedelta(days=1)).replace(hour=0).timestamp() if daily else k + 3600
+    mdir = Path(getattr(mgr.settings, "machines_dir", "data/machines"))
+    totals: dict[int, float] = {}
+    names: dict[int, str] = {}
+    for m in machines:
+        storage = mgr.storage_of(m.id)
+        opened = None
+        if storage is None:
+            path = mdir / f"{m.id}.db"
+            if not path.exists():
+                continue
+            storage = opened = Storage(str(path))
+        try:
+            per_hour = _pieces_by_hour(storage, mgr.store, m.id, start, end)
+        finally:
+            if opened is not None:
+                opened.close()
+        names[m.id] = m.name
+        for h, v in per_hour.items():
+            row = buckets.setdefault(key_of(max(h, start)), {})
+            row[str(m.id)] = row.get(str(m.id), 0) + v
+            totals[m.id] = totals.get(m.id, 0) + v
+    order = sorted(names, key=lambda i: (-totals.get(i, 0), names[i]))
+    return {
+        "period": period, "label": label, "start": start, "end": end, "bucket": "dia" if daily else "hora",
+        "machines": [{"id": i, "name": names[i], "pieces": round(totals.get(i, 0))} for i in order],
+        "buckets": [{"t": t, "pieces": {k: round(v) for k, v in buckets[t].items()}} for t in sorted(buckets)],
     }
