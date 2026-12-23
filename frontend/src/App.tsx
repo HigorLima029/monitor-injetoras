@@ -27,6 +27,7 @@ import { ComparePage } from './ComparePage'
 import { FactoryPanel } from './FactoryPanel'
 import { ModulesContext, PAGE_MODULE, ROUTE_MODULE } from './modules'
 import { BrandContext, isCustom, logoUrl, useApplyBrand, type Brand } from './brand'
+import { MachineSwitcher } from './MachineSwitcher'
 import { machineHref, parseRoute, type AdminPageId, type MachinePageId, type Route } from './routes'
 
 const MACHINE_PAGES: { id: MachinePageId; label: string; icon: ReactNode; render: (p: PageProps & { asClient: boolean; me: Me }) => ReactNode }[] = [
@@ -244,6 +245,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
               {current && status && <StateBadge state={status.state} />}
               {current?.simulate && <span className="sim-flag">Dados simulados</span>}
               {current?.client && <span className="muted">{current.client}</span>}
+              <MachineSwitcher currentId={route.id} page={route.page} showClient={staff} />
               <span className="spacer" />
               {current && (
                 <div className="meta">
