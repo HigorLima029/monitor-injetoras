@@ -36,7 +36,7 @@ def fp(tmp_path, monkeypatch, accounts, client_as):
         for i in range(0, 3 * 24 * H, 60):
             n += 60 // step if step <= 60 else (1 if i % step == 0 else 0)
             st.add_samples(now - 3 * 24 * H + i, {"ProductionCount": float(n)})
-    return SimpleNamespace(tec=tec, abc=abc, xyz=xyz, a1=a1, a2=a2, x1=x1, client_as=client_as)
+    return SimpleNamespace(tec=tec, abc=abc, xyz=xyz, a1=a1, a2=a2, x1=x1, client_as=client_as, store=store, now=now)
 
 
 def _totals(d):
@@ -65,7 +65,7 @@ def test_7_dias_agrupa_por_dia_local(fp):
     for b in d["buckets"]:
         dt = datetime.fromtimestamp(b["t"])
         assert (dt.hour, dt.minute) == (0, 0)  # começa à meia-noite daqui, não do UTC
-    assert len(d["buckets"]) in (3, 4)
+    assert len(d["buckets"]) in (7, 8) and sum(1 for b in d["buckets"] if b["pieces"]) in (3, 4)
     assert _totals(d)[fp.a1] == pytest.approx(3 * 24 * 60, rel=0.05)
 
 
@@ -79,3 +79,20 @@ def test_cliente_ve_so_as_dele_e_equipe_filtra(fp):
 
 def test_periodo_invalido(fp):
     assert fp.tec.get("/api/compare/production?period=ontem").status_code == 422
+
+
+def test_bate_com_o_total_do_comparar_mesmo_com_molde_de_2_cavidades(fp):
+    from app.molds import Mold
+    mold = fp.store.add_mold(Mold(None, "M2", "Molde 2 cav", cavities=2, client_id=fp.abc))
+    fp.store.mount_mold(fp.a1, mold.id, now=fp.now - 12 * H)  # só as últimas 12 h com 2 cavidades
+    prod = _totals(fp.tec.get("/api/compare/production?period=24h").json())
+    comp = {m["id"]: m["pieces"] for m in fp.tec.get("/api/compare?period=24h").json()["machines"]}
+    for mid in (fp.a1, fp.a2, fp.x1):
+        assert prod[mid] == pytest.approx(comp[mid], abs=2), mid
+    assert comp[fp.a1] == pytest.approx(12 * 60 + 12 * 120, rel=0.05)
+
+
+def test_dias_sem_producao_aparecem_vazios(fp):
+    d = fp.tec.get("/api/compare/production?period=30d").json()
+    assert len(d["buckets"]) in (30, 31)  # um por dia, mesmo sem peças (eixo do tempo contínuo)
+    assert sum(1 for b in d["buckets"] if not b["pieces"]) >= 26

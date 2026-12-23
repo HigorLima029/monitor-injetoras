@@ -1662,7 +1662,7 @@ def compare_production(period: str = "24h", client_id: int | None = None, user: 
     if client_id is not None and user.role != "cliente":
         machines = [m for m in machines if m.client_id == client_id]
     try:
-        return compare_calc.production_timeline(fleet, period, machines, _pieces_per_bucket)
+        return compare_calc.production_timeline(fleet, period, machines)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
