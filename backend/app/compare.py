@@ -129,3 +129,44 @@ def ranking_summary(data: dict) -> dict:
         "maquinas": brief,
         "sem_historico": data["without_history"],
     }
+
+
+def production_timeline(mgr, period: str, machines, pieces_per_bucket, now: float | None = None) -> dict:
+    """Peças da fábrica ao longo do período, por máquina (para o gráfico empilhado do Comparar).
+    Hoje e 24 h: por hora. 7 e 30 dias: por dia, começando à meia-noite local."""
+    now = time.time() if now is None else now
+    start, end, label = window(period, now)
+    daily = period in ("7d", "30d")
+    mdir = Path(getattr(mgr.settings, "machines_dir", "data/machines"))
+    totals: dict[int, float] = {}
+    buckets: dict[float, dict[str, float]] = {}
+    names: dict[int, str] = {}
+    for m in machines:
+        storage = mgr.storage_of(m.id)
+        opened = None
+        if storage is None:
+            path = mdir / f"{m.id}.db"
+            if not path.exists():
+                continue
+            storage = opened = Storage(str(path))
+        try:
+            pts = pieces_per_bucket(storage, start - 3600, 3600)
+        finally:
+            if opened is not None:
+                opened.close()
+        names[m.id] = m.name
+        for b, v in pts:
+            if b + 3600 <= start or not v:
+                continue  # a hora que termina antes do início fica de fora
+            key = b
+            if daily:
+                key = datetime.fromtimestamp(max(b, start)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            row = buckets.setdefault(key, {})
+            row[str(m.id)] = row.get(str(m.id), 0) + v
+            totals[m.id] = totals.get(m.id, 0) + v
+    order = sorted(names, key=lambda i: (-totals.get(i, 0), names[i]))
+    return {
+        "period": period, "label": label, "start": start, "end": end, "bucket": "dia" if daily else "hora",
+        "machines": [{"id": i, "name": names[i], "pieces": round(totals.get(i, 0))} for i in order],
+        "buckets": [{"t": t, "pieces": {k: round(v) for k, v in buckets[t].items()}} for t in sorted(buckets)],
+    }

@@ -2,6 +2,7 @@ import { ArrowDownRight, ArrowUpRight, Trophy } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { usePoll, type ClientRow } from './api'
+import { FactoryProduction } from './FactoryProduction'
 import { duration, fmt } from './format'
 import type { Tokens } from './theme'
 
@@ -152,6 +153,8 @@ export function ComparePage({ tokens, staff }: { tokens: Tokens; staff: boolean 
               </ResponsiveContainer>
             </div>
           </section>
+
+          <FactoryProduction query={`period=${period}${staff && clientFilter ? `&client_id=${clientFilter}` : ''}`} tokens={tokens} />
 
           <section className="panel">
             <h3>Máquina a máquina</h3>
