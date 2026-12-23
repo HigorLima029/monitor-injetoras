@@ -444,3 +444,32 @@ def test_precisa_estar_logado(api):
     anon = HttpsClient()
     assert anon.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "oi"}]}).status_code == 401
     assert anon.get("/api/assistant/status").status_code == 401
+
+
+_GROQ_TPM = ("Rate limit reached for model `openai/gpt-oss-120b` in organization `org_x` service tier `on_demand` "
+             "on tokens per minute (TPM): Limit 8000, Used 6000, Requested 3500. Please try again in {wait}. "
+             "Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing")
+
+
+def test_limite_por_minuto_do_groq_nao_vira_falta_de_credito(api):
+    r = Router({"api.groq.com": lambda req: httpx.Response(
+        429, json={"error": {"message": _GROQ_TPM.format(wait="45s"), "code": "rate_limit_exceeded"}})})
+    client = _use(api, "groq", {"groq": "gsk-1"}, r)
+    resp = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "oi"}]})
+    assert resp.status_code == 503
+    assert "sem crédito" not in resp.json()["detail"] and "Limite" in resp.json()["detail"]
+
+
+def test_limite_por_minuto_curto_espera_e_tenta_de_novo(api):
+    calls = []
+
+    def groq(req):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, json={"error": {"message": _GROQ_TPM.format(wait="0.05s"),
+                                                       "code": "rate_limit_exceeded"}})
+        return _ok("Agora foi.")(req)
+
+    client = _use(api, "groq", {"groq": "gsk-1"}, Router({"api.groq.com": groq}))
+    data = client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "oi"}]}).json()
+    assert data["reply"] == "Agora foi." and len(calls) == 2
