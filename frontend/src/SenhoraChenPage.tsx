@@ -2,6 +2,7 @@ import { FileText, Loader2, Mic, PlayCircle, Send, Sparkles, Square, Trash2, Vol
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { ApiError, askAssistant, libLink, transcribeAudio, usePoll, type ChenPanel, type LibSource } from './api'
+import { FactoryDashboard } from './FactoryDashboard'
 import { FreeChart } from './FreeChart'
 import { MachineDashboard } from './MachineDashboard'
 import { micSupported, useRecorder, useSpeaker } from './useVoice'
@@ -42,7 +43,7 @@ const lerVozSalva = () => { try { return localStorage.getItem(VOZ_KEY) !== 'off'
 const TOOL_TEXT: Record<string, string> = {
   estado_atual: 'estado agora', producao: 'produção', paradas: 'paradas', oee: 'OEE', ordens: 'ordens',
   alarmes: 'alarmes', parametros_alterados: 'parâmetros', perifericos: 'periféricos',
-  manual_chen_hsong: 'manuais Chen Hsong', mostrar_dashboard: 'dashboard', mostrar_grafico: 'gráfico',
+  manual_chen_hsong: 'manuais Chen Hsong', mostrar_dashboard: 'dashboard', mostrar_grafico: 'gráfico', mostrar_dashboard_fabrica: 'dashboard da fábrica',
   comparar_maquinas: 'comparação das máquinas',
   manuais_e_videos: 'manuais e vídeos do painel',
 }
@@ -51,6 +52,7 @@ const SUGESTOES = [
   'Como está a máquina agora?',
   'Me mostra o dashboard das últimas 24 horas',
   'Gráfico de peças por hora: hoje x ontem',
+  'Dashboard da fábrica dos últimos 7 dias',
   'Quanto produziu nas últimas 8 horas?',
   'Qual motivo mais parou a máquina hoje?',
   'Qual o OEE do turno e onde está a maior perda?',
@@ -197,7 +199,8 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
             <div className="chen-bubble">{m.content}</div>
             {m.paineis?.map((pn, j) => pn.tipo === 'dashboard'
               ? <MachineDashboard key={j} machineId={pn.machine_id} hours={pn.horas} compact />
-              : pn.tipo === 'grafico' && <FreeChart key={j} machineId={pn.machine_id} hours={pn.horas} vars={pn.variaveis} compare={pn.comparar} />)}
+              : pn.tipo === 'grafico' ? <FreeChart key={j} machineId={pn.machine_id} hours={pn.horas} vars={pn.variaveis} compare={pn.comparar} />
+              : pn.tipo === 'fabrica' && <FactoryDashboard key={j} period={pn.periodo} />)}
             {m.fontes && m.fontes.length > 0 && (
               <div className="chen-fontes">
                 {m.fontes.map((f) => (
