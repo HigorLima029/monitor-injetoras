@@ -2593,4 +2593,6 @@ if (dist / "index.html").exists():
         target = (dist / path).resolve()
         if path and target.is_file() and target.is_relative_to(dist.resolve()):
             return FileResponse(target)
-        return FileResponse(dist / "index.html")
+        # no-cache: o navegador sempre confere se há build nova (senão mostra a tela antiga
+        # depois de um git pull + build). Os /assets têm hash no nome e continuam em cache.
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
