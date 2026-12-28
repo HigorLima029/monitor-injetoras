@@ -148,7 +148,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             : logoOk
             ? <img className="brand-logo" src="/logo-chenhsong.png" alt="Chen Hsong" onError={() => setLogoOk(false)} />
             : <Factory size={26} className="brand-mark" aria-hidden="true" />}
-          <div><strong>Monitor de Injetoras</strong><span>{me.role === 'cliente' ? me.client_name : 'Chen Hsong'}</span></div>
+          <div><strong>CH Pulse</strong><span>{me.role === 'cliente' ? me.client_name : 'Chen Hsong'}</span></div>
         </div>
         <div className="nav">
           <a href="#/maquinas" aria-current={route.kind === 'maquinas' ? 'page' : undefined}>

@@ -63,9 +63,9 @@ async def send_test(request: Request, user: User = Depends(auth.current_user)):
         raise HTTPException(429, "Espere alguns segundos antes de mandar outro teste.")
     _last_test[user.id] = now
     msg = mailer.build(
-        email, "Monitor de Injetoras: e-mail de teste",
-        f"Olá, {user.name}!\n\nEste é um e-mail de teste do Monitor de Injetoras. Se ele chegou, os alertas e "
-        "relatórios por e-mail vão chegar aqui também.\n\nO Monitor só lê os dados das máquinas; nunca altera nada.")
+        email, "CH Pulse: e-mail de teste",
+        f"Olá, {user.name}!\n\nEste é um e-mail de teste do CH Pulse. Se ele chegou, os alertas e "
+        "relatórios por e-mail vão chegar aqui também.\n\nO CH Pulse só lê os dados das máquinas; nunca altera nada.")
     try:
         await run_in_threadpool(_send, request, msg)
     except mailer.MailError as exc:

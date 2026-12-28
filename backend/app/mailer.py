@@ -18,7 +18,7 @@ from .config import settings
 log = logging.getLogger("email")
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$")
-FROM_NAME = "Monitor de Injetoras"
+FROM_NAME = "CH Pulse"
 
 
 class MailError(Exception):

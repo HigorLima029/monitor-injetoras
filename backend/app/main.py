@@ -1,4 +1,4 @@
-"""API do Monitor de Injetoras: REST + WebSocket, e serve o frontend compilado."""
+"""API do CH Pulse (monitor de injetoras): REST + WebSocket, e serve o frontend compilado."""
 from __future__ import annotations
 
 import asyncio
@@ -117,7 +117,7 @@ async def lifespan(app: FastAPI):
             accounts.close()
 
 
-app = FastAPI(title="Monitor de Injetoras", lifespan=lifespan,
+app = FastAPI(title="CH Pulse", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)  # sem docs públicas
 app.add_middleware(auth.AuthMiddleware)
 app.include_router(auth.router)
