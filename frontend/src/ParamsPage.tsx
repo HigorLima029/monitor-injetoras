@@ -25,7 +25,7 @@ export function ParamsPage({ machineId, api }: { machineId: number; api: (path: 
       <div className="page-head">
         <div>
           <h2>Histórico de parâmetros</h2>
-          <p>Ajustes feitos no painel da máquina, com o valor de antes e o de depois. O Monitor compara as
+          <p>Ajustes feitos no painel da máquina, com o valor de antes e o de depois. O CH Pulse compara as
             leituras completas (mais ou menos a cada minuto), então a hora pode ter até 1 min de diferença.</p>
         </div>
         <span className="spacer" />
@@ -64,7 +64,8 @@ export function ParamsPage({ machineId, api }: { machineId: number; api: (path: 
                 {list.map((c) => (
                   <tr key={c.id}>
                     <td className="num">{dateTime(c.ts)}</td>
-                    <td><SlidersHorizontal size={13} aria-hidden="true" /> {c.label}{c.label !== c.tag && <span className="muted small"> · {c.tag}</span>}</td>
+                    <td><SlidersHorizontal size={13} aria-hidden="true" /> <b>{c.label}</b>{c.label !== c.tag && <span className="muted small"> · {c.tag}</span>}
+                      {c.help && <div className="muted small">{c.help}</div>}</td>
                     <td className="num param-change"><span className="muted">{c.old}</span> <ArrowRight size={13} aria-label="para" /> <b>{c.new}</b></td>
                     <td>
                       <button className="btn link" title="Esconde esta variável do histórico (use se ela não for um ajuste)"

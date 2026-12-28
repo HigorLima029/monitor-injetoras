@@ -435,7 +435,7 @@ export const addStopReason = (label: string) => send<StopReason>('POST', '/api/s
 export const updateStopReason = (code: string, changes: { label?: string; active?: boolean; planned?: boolean }) =>
   send<StopReason>('PUT', `/api/stop-reasons/${code}`, changes)
 
-export interface ParamChange { id: number; ts: number; tag: string; label: string; old: string | null; new: string | null }
+export interface ParamChange { id: number; ts: number; tag: string; label: string; help?: string | null; old: string | null; new: string | null }
 export interface ParamChanges { changes: ParamChange[]; ignored: { tag: string; label: string }[] }
 export const setParamIgnored = (machineId: number, tag: string, ignored: boolean) =>
   send<{ tag: string; ignored: boolean }>('PUT', `/api/machines/${machineId}/param-ignore`, { tag, ignored })

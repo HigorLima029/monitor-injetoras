@@ -35,11 +35,12 @@ from .collector import Collector, to_number
 from .config import settings
 from .machines import CONNECTION_FIELDS, Machine, MachineStore, seed_from_settings
 from .molds import Mold
+from .param_names import param_help, param_label
 from .orders import RUNNING, Order
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
-from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label, humanize
+from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label
 
 log = logging.getLogger(__name__)
 
@@ -764,11 +765,6 @@ class ParamIgnore(BaseModel):
     ignored: bool = True
 
 
-def _param_label(tag: str) -> str:
-    meta = KPI_META.get(tag)
-    return meta["label"] if meta else humanize(tag)
-
-
 @app.get("/api/machines/{id}/param-changes")
 def param_changes(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
     """Alterações de parâmetros da máquina (antes -> depois), mais recentes primeiro."""
@@ -776,8 +772,9 @@ def param_changes(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: Use
     st = _c(user, id).storage
     rows = st.param_changes(time.time() - hours * 3600)
     for r in rows:
-        r["label"] = _param_label(r["tag"])
-    return {"changes": rows, "ignored": sorted(({"tag": t, "label": _param_label(t)} for t in st.ignored_params()),
+        r["label"] = param_label(r["tag"])
+        r["help"] = param_help(r["tag"])
+    return {"changes": rows, "ignored": sorted(({"tag": t, "label": param_label(t)} for t in st.ignored_params()),
                                               key=lambda x: x["label"])}
 
 
@@ -796,7 +793,7 @@ def param_ignore(id: int, body: ParamIgnore, request: Request, user: User = Depe
     if was != body.ignored:
         verb = "parou de acompanhar" if body.ignored else "voltou a acompanhar"
         _fleet().accounts.log("cadastro", user, machine_id=m.id, client_id=m.client_id, ip=auth._ip(request),
-                              detail=f"{verb} {_param_label(tag)} na máquina {m.name}")
+                              detail=f"{verb} {param_label(tag)} na máquina {m.name}")
     return {"tag": tag, "ignored": body.ignored}
 
 
@@ -951,7 +948,7 @@ def _tool_parametros(horas: float = 24) -> dict:
     h = _hours_arg(horas, 24)
     rows = param_changes(m.id, hours=h, user=user)["changes"]
     return {"periodo_h": h, "alteracoes": len(rows),
-            "ultimas": [{"quando": _hm(x.get("ts")), "parametro": x.get("label"), "antes": _rnd(x.get("old")),
+            "ultimas": [{"quando": _hm(x.get("ts")), "parametro": x.get("label"), "nome_no_painel": x.get("tag"), "antes": _rnd(x.get("old")),
                          "depois": _rnd(x.get("new"))} for x in rows[:15]]}
 
 
@@ -2320,12 +2317,13 @@ def tags(id: int, q: str = "", limit: int = Query(2000, ge=1, le=5000), user: Us
     needle = q.strip().lower()
     rows = []
     for t in c.tags:
-        if needle and needle not in t.lower():
+        label = alarm_label(t) if t.startswith(ALARM_PREFIX) else param_label(t)
+        if needle and needle not in t.lower() and needle not in label.lower():
             continue
         value = c.values.get(t)
         rows.append({
             "tag": t,
-            "label": alarm_label(t) if t.startswith(ALARM_PREFIX) else KPI_META.get(t, {}).get("label") or humanize(t),
+            "label": label,
             "value": value if (to_number(value) is not None or value is None) else str(value),
             "unit": KPI_META.get(t, {}).get("unit", ""),
         })
