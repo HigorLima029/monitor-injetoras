@@ -621,6 +621,18 @@ export const deleteClientLogo = (id: number) => send<void>('DELETE', `/api/clien
 export const saveUser = (body: Partial<Omit<UserRow, 'id' | 'client_name' | 'has_totp'>> & { password?: string }, id?: number) =>
   id === undefined ? send<UserRow>('POST', '/api/users', body) : send<UserRow>('PUT', `/api/users/${id}`, body)
 export const resetPassword = (id: number, password: string) => send<void>('POST', `/api/users/${id}/password`, { password })
+export interface NotifyPrefs {
+  alarms: boolean
+  daily: { on: boolean; hour: number }
+  weekly: { on: boolean; weekday: number; hour: number }
+  monthly: { on: boolean; hour: number }
+  machines: 'all' | number[]
+}
+export interface NotifySettings { email: string; prefs: NotifyPrefs; smtp_ready: boolean }
+export const getMyNotifications = () => getJson<NotifySettings>('/api/me/notifications')
+export const saveMyNotifications = (email: string, prefs: NotifyPrefs) =>
+  send<NotifySettings>('PUT', '/api/me/notifications', { email, prefs })
+export const sendTestEmail = () => send<{ to: string }>('POST', '/api/me/notifications/test')
 export const changeMyPassword = (current: string, next: string) => send<void>('POST', '/api/me/password', { current, new: next })
 
 /* ---- tela ao vivo: autorização do cliente e controle ----------------------------- */

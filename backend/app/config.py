@@ -108,6 +108,12 @@ class Settings:
     # Vazio = só a voz do navegador.
     ia_tts: str = os.getenv("IA_TTS", "edge,openai").strip().lower()
     ia_tts_voice: str = os.getenv("IA_TTS_VOICE", "pt-BR-FranciscaNeural").strip()
+    # E-mail das notificações (alertas e relatórios). Sem SMTP_HOST/USER/PASSWORD, nada é enviado.
+    smtp_host: str = os.getenv("SMTP_HOST", "").strip()
+    smtp_port: int = int(os.getenv("SMTP_PORT", "587") or 587)
+    smtp_user: str = os.getenv("SMTP_USER", "").strip()
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "").strip()
+    smtp_from: str = os.getenv("SMTP_FROM", "").strip()
     # Perguntas por dia que cada usuário CLIENTE pode fazer à Senhora Chen (0 = sem limite).
     # A equipe (conta mãe e técnico) não tem limite.
     ia_limite_dia_cliente: int = int(os.getenv("IA_LIMITE_DIA_CLIENTE", "0") or 0)

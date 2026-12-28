@@ -5,6 +5,7 @@ import {
   type AuditRow, type ClientRow, type MachineList, type ModuleDef, type UserRow,
 } from './api'
 import { ROLE_LABEL, type Me, type Role } from './auth'
+import { NotifyPanel } from './NotifyPanel'
 import { dateTime } from './format'
 import { DEFAULT_MENU, DEFAULT_PRIMARY, MENU_CLARO, brandWarnings, logoUrl, menuTooLight, onColor, shrinkLogo } from './brand'
 
@@ -595,6 +596,7 @@ export function MyAccountPage({ me }: { me: Me }) {
           <button type="submit" className="btn primary" disabled={busy}><KeyRound size={16} aria-hidden="true" />{busy ? 'Trocando…' : 'Trocar a senha'}</button>
         </div>
       </form>
+      <NotifyPanel />
       {me.role === 'mae' && <p className="muted small">O 2º fator da conta mãe é trocado pelo comando do servidor (<code>resetar-2fa</code>).</p>}
     </div>
   )
