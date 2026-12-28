@@ -95,6 +95,24 @@ class AuvoStore:
                     f"AND {col} != '' ORDER BY {col}", (start, end))]
         return out
 
+    def finished_reports(self) -> list[dict]:
+        """Tarefas concluídas com relato (base de conhecimento da Senhora Chen)."""
+        with self.lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT task_id, task_date, task_type, responsible, customer, orientation, report, pendency, task_url "
+                "FROM auvo_tasks WHERE finished=1 AND report != ''")]
+
+    def names(self) -> tuple[list[str], list[str]]:
+        """Todos os clientes e técnicos já vistos (para tirar os nomes dos textos)."""
+        with self.lock:
+            return tuple([r[0] for r in self.db.execute(f"SELECT DISTINCT {c} FROM auvo_tasks WHERE {c} != ''")]
+                         for c in ("customer", "responsible"))
+
+    def stamp(self) -> tuple:
+        """Muda sempre que uma sincronização grava algo."""
+        with self.lock:
+            return tuple(self.db.execute("SELECT COUNT(*), MAX(synced_at) FROM auvo_tasks").fetchone())
+
     def count(self) -> int:
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM auvo_tasks").fetchone()[0]
@@ -131,12 +149,16 @@ class AuvoSync:
             return {"ok": False, "error": "já existe uma sincronização em andamento"}
         try:
             if days is None:
-                days = self.recent_days if self.store.get_meta("last_sync") else self.backfill_days
+                # período maior no .env que o já buscado: puxa as tarefas antigas uma vez
+                done = int(self.store.get_meta("backfill_days") or 0)
+                days = self.recent_days if done >= self.backfill_days else self.backfill_days
             end = self.today() + timedelta(days=1)
             start = self.today() - timedelta(days=days)
             rows = [from_api(t) for t in self.client.iter_tasks(start.isoformat(), end.isoformat())]
             n = self.store.upsert(rows)
             self.store.set_meta("last_sync", str(time.time()))
+            if days >= int(self.store.get_meta("backfill_days") or 0) and days >= self.backfill_days:
+                self.store.set_meta("backfill_days", str(days))
             self.store.set_meta("last_error", None)
             log.info("Auvo: %d tarefas sincronizadas (%s a %s)", n, start, end)
             return {"ok": True, "tasks": n, "start": start.isoformat(), "end": end.isoformat()}

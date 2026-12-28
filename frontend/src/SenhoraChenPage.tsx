@@ -1,13 +1,13 @@
 import { FileText, Loader2, Mic, PlayCircle, Send, Sparkles, Square, Trash2, Volume2, VolumeX } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
-import { ApiError, askAssistant, libLink, transcribeAudio, usePoll, type ChenPanel, type LibSource } from './api'
+import { ApiError, askAssistant, libLink, transcribeAudio, usePoll, type ChenPanel, type LibSource, type ServiceSource } from './api'
 import { FactoryDashboard } from './FactoryDashboard'
 import { FreeChart } from './FreeChart'
 import { MachineDashboard } from './MachineDashboard'
 import { micSupported, useRecorder, useSpeaker } from './useVoice'
 
-interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; fontes?: LibSource[]; paineis?: ChenPanel[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
+interface Msg { role: 'user' | 'assistant'; content: string; tools?: string[]; fontes?: LibSource[]; paineis?: ChenPanel[]; servicos?: ServiceSource[]; error?: boolean; voice?: boolean; provider?: string; at?: number }
 
 // Histórico da conversa, por máquina, guardado no navegador (sobrevive a trocar de tela e recarregar).
 // Quando houver login, passa para o servidor, por usuário.
@@ -45,6 +45,7 @@ const TOOL_TEXT: Record<string, string> = {
   alarmes: 'alarmes', parametros_alterados: 'parâmetros', perifericos: 'periféricos',
   manual_chen_hsong: 'manuais Chen Hsong', mostrar_dashboard: 'dashboard', mostrar_grafico: 'gráfico', mostrar_dashboard_fabrica: 'dashboard da fábrica',
   comparar_maquinas: 'comparação das máquinas',
+  servicos_anteriores: 'serviços anteriores',
   manuais_e_videos: 'manuais e vídeos do painel',
 }
 
@@ -103,7 +104,7 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
     setBusy(true)
     try {
       const r = await askAssistant(history.map(({ role, content }) => ({ role, content })), machineId)
-      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, fontes: r.fontes, paineis: r.paineis, provider: r.provider, at: Date.now() }])
+      setMsgs((cur) => [...cur, { role: 'assistant', content: r.reply, tools: r.tools_used, fontes: r.fontes, paineis: r.paineis, servicos: r.servicos, provider: r.provider, at: Date.now() }])
       if (voice && vozLigada && mounted.current) speaker.speak(r.reply)
       if (status?.limit_per_day) reloadStatus()
     } catch (err) {
@@ -214,6 +215,17 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
                   </a>
                 ))}
               </div>
+            )}
+            {m.servicos && m.servicos.length > 0 && (
+              <details className="chen-servicos small">
+                <summary>Serviços parecidos consultados ({m.servicos.length}) · só a equipe vê</summary>
+                <ul>
+                  {m.servicos.map((s) => {
+                    const txt = [s.data.split('-').reverse().join('/'), s.tipo, s.cliente, s.tecnico].filter(Boolean).join(' · ')
+                    return <li key={s.task_id}>{/^https:\/\//.test(s.url) ? <a href={s.url} target="_blank" rel="noreferrer">{txt}</a> : txt}</li>
+                  })}
+                </ul>
+              </details>
             )}
             {m.role === 'user' && (m.voice || m.at) && <span className="muted small">{[m.voice && 'falado', hora(m.at)].filter(Boolean).join(' · ')}</span>}
             {m.role === 'assistant' && !m.error && (

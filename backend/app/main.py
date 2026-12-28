@@ -29,6 +29,7 @@ from .knowledge import KnowledgeBase
 from .library import FAMILIAS, Library, familia_da_maquina
 from .tts import TTSError, stream as tts_stream, synthesize
 from .auvo import AuvoClient
+from .services_kb import ServicesBase
 from .auvo_store import COLUMNS as AUVO_COLUMNS, AuvoStore, AuvoSync
 from .accounts import AccountStore, User, migrate_machine_clients
 from .collector import Collector, to_number
@@ -1051,6 +1052,37 @@ def _tool_manual(busca: str = "", familia: str = "") -> dict:
     return {"trechos": achados}
 
 
+# De quais serviços do Auvo veio a resposta (a IA não recebe isto; só a tela da equipe).
+_SERVICE_HITS: contextvars.ContextVar[list | None] = contextvars.ContextVar("service_hits", default=None)
+
+
+def _services() -> ServicesBase | None:
+    sync = getattr(app.state, "auvo", None)
+    if sync is None:
+        return None
+    kb = getattr(app.state, "services_kb", None)
+    if kb is None or kb.store is not sync.store:
+        kb = app.state.services_kb = ServicesBase(sync.store)
+    return kb
+
+
+def _tool_servicos(busca: str = "") -> dict:
+    """Casos parecidos já resolvidos. O texto sai sem nome de cliente, pessoa, data ou link."""
+    ctx = _ASK.get()
+    kb = _services()
+    achados = kb.search(str(busca)[:300]) if kb is not None and ctx is not None else []
+    if not achados:
+        return {"resultado": "nenhum caso parecido registrado"}
+    hits = _SERVICE_HITS.get()
+    if hits is not None:
+        hits += [h["origem"] for h in achados if h["origem"] not in hits]
+    aviso = "Caso parecido não prova a causa: apresente como possibilidade."
+    if ctx[0].role not in ("mae", "tecnico"):
+        aviso += (" Responda só com o conhecimento técnico: não diga que veio de um serviço, chamado, relato ou de "
+                  "outro cliente. Se perguntarem a fonte, diga que é a experiência da assistência técnica da Chen Hsong.")
+    return {"aviso": aviso, "casos": [{k: h[k] for k in ("pedido", "servico", "pendencia") if h[k]} for h in achados]}
+
+
 _LIBS: dict[str, Library] = {}
 # Trechos de manuais/vídeos que a Senhora Chen consultou nesta pergunta (viram botões na tela).
 _LIB_HITS: contextvars.ContextVar[list | None] = contextvars.ContextVar("lib_hits", default=None)
@@ -1195,6 +1227,10 @@ ASSISTANT_TOOLS = [
              "busca": {"type": "string", "description": "palavras-chave: código e texto do alarme, sintoma, peça ou especificação"},
              "familia": {"type": "string", "description": "família/modelo/controlador, se souber (ex.: JM MK6 PRO, B&R SmartMold 9)"}},
           "required": ["busca"]}, _tool_manual),
+    Tool("servicos_anteriores", "Busca em serviços de manutenção já concluídos: o que foi pedido e como foi resolvido em casos parecidos. Use em falha, alarme, defeito ou peça que costuma dar problema.",
+         {"type": "object", "properties": {
+             "busca": {"type": "string", "description": "sintoma, alarme, peça e modelo, em palavras-chave"}},
+          "required": ["busca"]}, _tool_servicos, has_content=lambda: bool(_services())),
     Tool("manuais_e_videos", "Busca nos vídeos de treinamento e manuais cadastrados para o PAINEL desta máquina (CHY, B&R, Beckhoff ou Inovance) e nos gerais: como operar, ajustar, configurar, onde fica cada tela. Devolve trechos com título, minuto do vídeo (ou página do manual).",
          {"type": "object", "properties": {
              "busca": {"type": "string", "description": "o que a pessoa quer saber, em palavras-chave"}},
@@ -1241,7 +1277,7 @@ def assistant_status(user: User = Depends(auth.current_user)):
             "providers": [c.provider for c in a.ready], "voice": bool(a.stt_ready),
             "knowledge": [d for d in _kb().documents if d != "Introdução"],
             "tts": getattr(_fleet().settings, "ia_tts", ""),
-            "tools": [t.name for t in ASSISTANT_TOOLS],
+            "tools": [t.name for t in ASSISTANT_TOOLS if user.role in ("mae", "tecnico") or t.name != "servicos_anteriores"],
             "limit_per_day": limit if user.role == "cliente" else 0,
             "used_today": _questions_today(user) if user.role == "cliente" and limit else None}
 
@@ -1266,21 +1302,29 @@ async def assistant_chat(body: ChatIn, request: Request, user: User = Depends(au
                                  "Amanhã libera de novo.")
     hits: list[dict] = []
     panels: list[dict] = []
+    services: list[dict] = []
     t_hits, t_ask, t_pan = _LIB_HITS.set(hits), _ASK.set((user, m)), _PANELS.set(panels)
+    t_serv = _SERVICE_HITS.set(services)
     try:
         reply = await _assistant().ask([x.model_dump() for x in body.messages[-20:]], _machine_desc(m, user),
                                        _kb().guide())
     except AssistantError as exc:
         raise HTTPException(503, str(exc))
     finally:
+        _SERVICE_HITS.reset(t_serv)
         _LIB_HITS.reset(t_hits)
         _ASK.reset(t_ask)
         _PANELS.reset(t_pan)
     _fleet().accounts.log("assistente", user, machine_id=m.id if m else None, client_id=m.client_id if m else None,
                           ip=auth._ip(request),
                           detail=f"perguntou à Senhora Chen ({'máquina ' + m.name if m else 'sem máquina escolhida'})")
-    return {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider,
-            "fontes": _sources(reply.text, hits), "paineis": panels}
+    out = {"reply": reply.text, "tools_used": reply.tools_used, "model": reply.model, "provider": reply.provider,
+           "fontes": _sources(reply.text, hits), "paineis": panels}
+    if user.role not in ("mae", "tecnico"):  # para o cliente, só a resposta: nem sinal dos serviços de outros
+        out["tools_used"] = [t for t in reply.tools_used if t != "servicos_anteriores"]
+    else:
+        out["servicos"] = services[:5]
+    return out
 
 
 class SpeakIn(BaseModel):

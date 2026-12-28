@@ -72,6 +72,7 @@ def test_api_com_simulador(tmp_path, monkeypatch, client_as):
 
     from app.machines import Machine, MachineStore
     from app.manager import Fleet
+    from app.param_names import param_label
 
     cfg = SimpleNamespace(
         machines_dir=str(tmp_path / "machines"), poll_seconds=0.05, idle_poll_seconds=0.05,
@@ -94,7 +95,7 @@ def test_api_com_simulador(tmp_path, monkeypatch, client_as):
     assert prod["produced"] > 0
     assert client.get(f"{base}/alarms").json()["monitored"] > 50
     tags = client.get(f"{base}/tags", params={"q": "temp"}).json()
-    assert all("temp" in r["tag"].lower() for r in tags["rows"])
+    assert tags["rows"] and all("temp" in f"{r['tag']} {param_label(r['tag'])}".lower() for r in tags["rows"])
     vals = client.get(f"{base}/values", params={"tags": "Clamp1Pres,Open4Pos,Hold2Time,Nada"}).json()
     assert vals["values"]["Clamp1Pres"] == 40.0 and vals["values"]["Open4Pos"] == 360.0
     assert vals["values"]["Nada"] is None

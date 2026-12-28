@@ -334,7 +334,10 @@ export type ChenPanel =
   | { tipo: 'fabrica'; periodo: 'hoje' | '24h' | '7d' | '30d' }
 
 export const askAssistant = (messages: { role: 'user' | 'assistant'; content: string }[], machineId: number | null) =>
-  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[]; paineis?: ChenPanel[] }>('POST', '/api/assistant/chat', { messages, machine_id: machineId })
+  send<{ reply: string; tools_used: string[]; model: string; provider: string; fontes?: LibSource[]; paineis?: ChenPanel[]; servicos?: ServiceSource[] }>('POST', '/api/assistant/chat', { messages, machine_id: machineId })
+
+/** Serviço do Auvo parecido com a pergunta (só a equipe recebe). */
+export interface ServiceSource { task_id: number; data: string; tipo: string; cliente: string; tecnico: string; url: string }
 
 // ---- manuais e vídeos de cada painel ------------------------------------
 export type LibStatus = 'aguardando' | 'transcrevendo' | 'pronto' | 'sem_transcricao'
