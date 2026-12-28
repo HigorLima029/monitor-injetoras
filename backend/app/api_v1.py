@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
@@ -80,11 +80,16 @@ class MachineOut(BaseModel):
     name: str
     online: bool | None = Field(description="Se o CH Pulse está recebendo dados da máquina agora")
     state: str | None = Field(description="Estado da máquina (ex.: produzindo, parada, alarme)")
-    active_alarms: int = Field(description="Alarmes ativos agora")
+    active_alarms: int | None = Field(description="Alarmes ativos agora; null se a máquina está offline")
 
 
 class MachinesOut(BaseModel):
     machines: list[MachineOut]
+
+
+def _alarms_now(st: dict) -> int | None:
+    """Offline não se sabe: o coletor guarda os alarmes da última leitura até a máquina voltar."""
+    return int(st.get("active_alarms") or 0) if st.get("online") else None
 
 
 @v1.get("/machines", response_model=MachinesOut, summary="Máquinas que a chave enxerga")
@@ -94,14 +99,225 @@ def list_machines(request: Request, key: dict = Depends(api_key)):
     for m in key_machines(request, key):
         st = fleet.status_of(m.id)
         out.append(MachineOut(id=m.id, name=m.name, online=st.get("online"), state=st.get("state"),
-                              active_alarms=int(st.get("active_alarms") or 0)))
+                              active_alarms=_alarms_now(st)))
     return MachinesOut(machines=out)
+
+
+# ---- dados de uma máquina -----------------------------------------------------------
+HOURS_MAX = 24 * 7  # o histórico completo guarda 7 dias
+
+
+def _machine(request: Request, key: dict, id: int):
+    """A máquina, se a chave enxerga; senão 404 (nunca 403: não revela que existe)."""
+    for m in key_machines(request, key):
+        if m.id == id:
+            return m
+    raise HTTPException(404, "Máquina não encontrada.")
+
+
+def _need(request: Request, key: dict, module: str) -> None:
+    if module not in key_modules(request, key):
+        raise HTTPException(403, f"Esta chave não tem acesso a {LABEL.get(module, module)}.")
+
+
+def _collector(request: Request, m):
+    rt = request.app.state.fleet.runtime(m.id)
+    if rt is None or rt.collector is None:
+        raise HTTPException(503, "Dados da máquina indisponíveis no momento.")
+    return rt.collector
+
+
+def _round(v, n=1):
+    return None if v is None else round(float(v), n)
+
+
+class Temperature(BaseModel):
+    zone: str
+    actual_c: float | None
+    setpoint_c: float | None
+
+
+class LiveOut(MachineOut):
+    cycle_time_s: float | None = Field(description="Último tempo de ciclo, em segundos")
+    counter: float | None = Field(description="Contador de ciclos da máquina")
+    temperatures: list[Temperature]
+
+
+@v1.get("/machines/{id}/live", response_model=LiveOut, summary="Dados ao vivo da máquina")
+def machine_live(id: int, request: Request, key: dict = Depends(api_key)):
+    from . import main as core
+    m = _machine(request, key, id)
+    c = _collector(request, m)
+    st = request.app.state.fleet.status_of(m.id)
+    online = bool(st.get("online"))  # offline: null em vez da última leitura (que pode ser de dias atrás)
+    val = lambda t: core.to_number(c.values.get(t)) if t and online else None
+    temps = [Temperature(zone=z[0], actual_c=_round(val(z[1])), setpoint_c=_round(val(z[2])))
+             for z in core._zones(m, c)] if online else []
+    return LiveOut(id=m.id, name=m.name, online=st.get("online"), state=st.get("state"),
+                   active_alarms=_alarms_now(st), cycle_time_s=_round(val("CycleMonitor"), 2),
+                   counter=val("ProductionCount"), temperatures=temps)
+
+
+class Bucket(BaseModel):
+    start: float = Field(description="Início do intervalo (Unix, segundos)")
+    pieces: int
+
+
+class ProductionOut(BaseModel):
+    hours: float
+    bucket: str = Field(description="hour (até 48 h) ou day (dia local)")
+    pieces: int
+    buckets: list[Bucket]
+
+
+@v1.get("/machines/{id}/production", response_model=ProductionOut, summary="Peças produzidas por hora ou por dia")
+def machine_production(id: int, request: Request, hours: float = Query(24, ge=1, le=HOURS_MAX),
+                       key: dict = Depends(api_key)):
+    from datetime import datetime
+    from . import compare as compare_calc
+    m = _machine(request, key, id)
+    c = _collector(request, m)
+    end = time.time()
+    start = end - hours * 3600
+    per_hour = compare_calc._pieces_by_hour(c.storage, request.app.state.fleet.store, m.id, start, end)
+    daily = hours > 48
+    out: dict[float, float] = {}
+    h = start // 3600 * 3600
+    while h < end:  # intervalos vazios também (eixo do tempo contínuo)
+        k = datetime.fromtimestamp(max(h, start)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() \
+            if daily else h
+        out[k] = out.get(k, 0) + per_hour.get(h, 0)
+        h += 3600
+    buckets = [Bucket(start=k, pieces=round(v)) for k, v in sorted(out.items())]
+    return ProductionOut(hours=hours, bucket="day" if daily else "hour", pieces=sum(b.pieces for b in buckets),
+                         buckets=buckets)
+
+
+class AlarmEvent(BaseModel):
+    alarm: str
+    start: float
+    end: float | None = Field(description="null = ainda aberto na última leitura da máquina")
+    minutes: float | None = Field(description="Duração; null enquanto o alarme está aberto")
+
+
+class AlarmsOut(BaseModel):
+    active: list[str] | None = Field(description="Alarmes ativos agora; null se a máquina está offline")
+    events: list[AlarmEvent]
+
+
+@v1.get("/machines/{id}/alarms", response_model=AlarmsOut, summary="Alarmes ativos e histórico")
+def machine_alarms(id: int, request: Request, hours: float = Query(24, ge=1, le=HOURS_MAX),
+                   key: dict = Depends(api_key)):
+    from .tags import alarm_label
+    m = _machine(request, key, id)
+    c = _collector(request, m)
+    now = time.time()
+    events = [AlarmEvent(alarm=alarm_label(e["tag"]), start=e["started"], end=e["ended"],
+                         minutes=_round((e["ended"] - e["started"]) / 60) if e["ended"] else None)
+              for e in c.storage.alarm_events(now - hours * 3600)]
+    online = bool(request.app.state.fleet.status_of(m.id).get("online"))
+    return AlarmsOut(active=[alarm_label(t) for t in sorted(c.active_alarms)] if online else None, events=events)
+
+
+class Stop(BaseModel):
+    start: float
+    end: float | None
+    minutes: float
+    reason: str
+    planned: bool
+
+
+class StopsOut(BaseModel):
+    stops: list[Stop]
+
+
+@v1.get("/machines/{id}/stops", response_model=StopsOut, summary="Paradas com motivo (módulo Paradas)")
+def machine_stops(id: int, request: Request, hours: float = Query(24, ge=1, le=HOURS_MAX),
+                  key: dict = Depends(api_key)):
+    _need(request, key, "paradas")
+    m = _machine(request, key, id)
+    c = _collector(request, m)
+    store = request.app.state.fleet.store
+    labels, planned = store.reason_labels(), store.planned_reason_codes()
+    now = time.time()
+    start = now - hours * 3600
+    out = []
+    for s in c.storage.stops(start):
+        dur = max(0.0, (s["ended"] or now) - max(s["started"], start))
+        code = s["reason"] or ""
+        out.append(Stop(start=s["started"], end=s["ended"], minutes=round(dur / 60, 1),
+                        reason=labels.get(code, code) if code else "Sem motivo", planned=code in planned))
+    return StopsOut(stops=out)
+
+
+class OeeOut(BaseModel):
+    hours: float
+    oee: float | None = Field(description="Percentual (0 a 100)")
+    availability: float | None
+    performance: float | None
+    quality: float | None
+    pieces: int
+    bad: int
+
+
+@v1.get("/machines/{id}/oee", response_model=OeeOut, summary="OEE do período (módulo OEE)")
+def machine_oee(id: int, request: Request, hours: float = Query(24, ge=1, le=HOURS_MAX),
+                key: dict = Depends(api_key)):
+    from . import oee as oee_calc
+    _need(request, key, "oee")
+    m = _machine(request, key, id)
+    c = _collector(request, m)
+    now = time.time()
+    r = oee_calc.compute(c.storage, request.app.state.fleet.store, m.id, now - hours * 3600, now, now)
+    pct = lambda x: None if x is None else round(x * 100, 1)
+    return OeeOut(hours=hours, oee=pct(r["oee"]), availability=pct(r["availability"]),
+                  performance=pct(r["performance"]), quality=pct(r["quality"]),
+                  pieces=round(r["pieces"] or 0), bad=round(r["bad"] or 0))
+
+
+class OrderOut(BaseModel):
+    id: int
+    code: str
+    product: str
+    machine_id: int
+    machine_name: str
+    planned: int
+    produced: float
+    status: str
+    due: float | None
+    started_at: float | None
+    finished_at: float | None
+
+
+class OrdersOut(BaseModel):
+    orders: list[OrderOut]
+
+
+@v1.get("/orders", response_model=OrdersOut, summary="Ordens de produção das máquinas da chave (módulo Ordens)")
+def orders(request: Request, key: dict = Depends(api_key)):
+    _need(request, key, "ordens")
+    store = request.app.state.fleet.store
+    names = {m.id: m.name for m in key_machines(request, key)}
+    out = []
+    for o in store.list_orders():
+        if o.machine_id not in names:
+            continue
+        p = o.public()
+        out.append(OrderOut(id=o.id, code=o.code, product=o.product, machine_id=o.machine_id,
+                            machine_name=names[o.machine_id], planned=o.planned, produced=p.get("produced", o.produced),
+                            status=o.status, due=o.due, started_at=o.started_at, finished_at=o.finished_at))
+    return OrdersOut(orders=out)
 
 
 # ---- documentação: só as rotas v1 ---------------------------------------------------
 _DESC = ("API somente leitura do CH Pulse. Envie a chave no cabeçalho `Authorization: Bearer chp_...` "
          "(nunca na URL). Cada chave enxerga só as máquinas do cliente dela e só os módulos liberados. "
-         f"Limite: {RATE_PER_MIN} chamadas por minuto por chave.")
+         f"Limite: {RATE_PER_MIN} chamadas por minuto por chave.\n\n"
+         "Toda chave lê: lista de máquinas, dados ao vivo, produção e alarmes. Paradas, OEE e ordens só "
+         "se a chave tiver esses módulos. Máquina fora da chave responde 404; módulo fora da chave, 403. "
+         "Com a máquina offline, os dados de agora (alarmes ativos, ciclo, temperaturas) vêm null ou vazios. "
+         "Horários em Unix (segundos, UTC); períodos de até 7 dias (168 h).\n\n"
+         "Exemplo: `curl -H \"Authorization: Bearer chp_...\" https://SEU-SERVIDOR/api/v1/machines`")
 
 
 @admin.get("/api/v1/openapi.json", include_in_schema=False)
