@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
+from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from . import auth
 from .accounts import AccountStore, User
@@ -30,6 +32,14 @@ _hits: dict[int, deque] = defaultdict(deque)
 
 v1 = APIRouter(prefix="/api/v1", tags=["CH Pulse API v1"])
 admin = APIRouter()
+
+
+def _iso(ts):
+    """Unix (como o sistema guarda) -> data com o fuso do servidor, sem fração de segundo."""
+    return datetime.fromtimestamp(int(ts)).astimezone() if isinstance(ts, (int, float)) else ts
+
+
+Data = Annotated[datetime, BeforeValidator(_iso)]  # sai como 2026-12-21T00:00:00-03:00
 
 
 def _acc(request: Request) -> AccountStore:
@@ -159,7 +169,7 @@ def machine_live(id: int, request: Request, key: dict = Depends(api_key)):
 
 
 class Bucket(BaseModel):
-    start: float = Field(description="Início do intervalo (Unix, segundos)")
+    start: Data = Field(description="Início do intervalo")
     pieces: int
 
 
@@ -173,7 +183,6 @@ class ProductionOut(BaseModel):
 @v1.get("/machines/{id}/production", response_model=ProductionOut, summary="Peças produzidas por hora ou por dia")
 def machine_production(id: int, request: Request, hours: float = Query(24, ge=1, le=HOURS_MAX),
                        key: dict = Depends(api_key)):
-    from datetime import datetime
     from . import compare as compare_calc
     m = _machine(request, key, id)
     c = _collector(request, m)
@@ -195,8 +204,8 @@ def machine_production(id: int, request: Request, hours: float = Query(24, ge=1,
 
 class AlarmEvent(BaseModel):
     alarm: str
-    start: float
-    end: float | None = Field(description="null = ainda aberto na última leitura da máquina")
+    start: Data
+    end: Data | None = Field(description="null = ainda aberto na última leitura da máquina")
     minutes: float | None = Field(description="Duração; null enquanto o alarme está aberto")
 
 
@@ -220,8 +229,8 @@ def machine_alarms(id: int, request: Request, hours: float = Query(24, ge=1, le=
 
 
 class Stop(BaseModel):
-    start: float
-    end: float | None
+    start: Data
+    end: Data | None
     minutes: float
     reason: str
     planned: bool
@@ -284,9 +293,9 @@ class OrderOut(BaseModel):
     planned: int
     produced: float
     status: str
-    due: float | None
-    started_at: float | None
-    finished_at: float | None
+    due: Data | None
+    started_at: Data | None
+    finished_at: Data | None
 
 
 class OrdersOut(BaseModel):
@@ -316,7 +325,7 @@ _DESC = ("API somente leitura do CH Pulse. Envie a chave no cabeçalho `Authoriz
          "Toda chave lê: lista de máquinas, dados ao vivo, produção e alarmes. Paradas, OEE e ordens só "
          "se a chave tiver esses módulos. Máquina fora da chave responde 404; módulo fora da chave, 403. "
          "Com a máquina offline, os dados de agora (alarmes ativos, ciclo, temperaturas) vêm null ou vazios. "
-         "Horários em Unix (segundos, UTC); períodos de até 7 dias (168 h).\n\n"
+         "Datas em ISO 8601 com fuso (ex.: `2026-12-21T00:00:00-03:00`); períodos de até 7 dias (168 h).\n\n"
          "Exemplo: `curl -H \"Authorization: Bearer chp_...\" https://SEU-SERVIDOR/api/v1/machines`")
 
 

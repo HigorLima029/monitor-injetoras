@@ -137,3 +137,26 @@ def test_offline_nao_mostra_leitura_velha_como_se_fosse_de_agora(d, monkeypatch)
     state["online"] = True
     assert one()["active_alarms"] == 1
     assert len(d.raw.get(base + "/alarms", headers=h).json()["active"]) == 1
+
+
+def test_datas_em_iso_com_fuso(d):
+    """Datas legíveis e sem ambiguidade: 2026-12-21T00:00:00-03:00 (nunca Unix)."""
+    import re
+    from datetime import datetime
+    iso = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+    h = d.key(modules=["paradas", "ordens"])
+    now = time.time()
+    st = main.app.state.fleet.runtime(d.a1).collector.storage
+    st._conn.execute("INSERT INTO alarm_events(tag, started, ended) VALUES (?,?,?)", ("x", now - 600.7, now - 300.2))
+    base = f"/api/v1/machines/{d.a1}"
+    prod = d.raw.get(base + "/production?hours=168", headers=h).json()["buckets"]
+    assert all(iso.match(b["start"]) and "T00:00:00" in b["start"] for b in prod)  # dia local
+    stop = next(s for s in d.raw.get(base + "/stops", headers=h).json()["stops"] if s["reason"] == "Falha / alarme")
+    assert iso.match(stop["start"]) and iso.match(stop["end"])
+    assert datetime.fromisoformat(stop["start"]).timestamp() == pytest.approx(now - 3 * H, abs=30)
+    ev = next(e for e in d.raw.get(base + "/alarms", headers=h).json()["events"] if e["end"])
+    assert iso.match(ev["start"]) and iso.match(ev["end"])
+    o = d.raw.get("/api/v1/orders", headers=h).json()["orders"][0]
+    assert o["due"] is None and o["started_at"] is None
+    spec = d.raw.get("/api/v1/openapi.json").json()["components"]["schemas"]
+    assert spec["Bucket"]["properties"]["start"]["format"] == "date-time"
