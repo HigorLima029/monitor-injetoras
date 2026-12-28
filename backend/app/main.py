@@ -1076,8 +1076,12 @@ def _tool_servicos(busca: str = "") -> dict:
     hits = _SERVICE_HITS.get()
     if hits is not None:
         hits += [h["origem"] for h in achados if h["origem"] not in hits]
-    aviso = "Caso parecido não prova a causa: apresente como possibilidade."
-    if ctx[0].role not in ("mae", "tecnico"):
+    equipe = ctx[0].role in ("mae", "tecnico")
+    frase = "Em casos parecidos, resolveu: ..." if equipe else "Costuma resolver: ..."
+    aviso = ("Use só os casos com o MESMO sintoma da pergunta; ignore os outros, sem comentar. Se houver, junto com o "
+             f'manual, escreva uma linha "{frase}" dizendo o que foi achado e o que foi feito (peça, ajuste, medida), '
+             "sem inventar nada além do caso. Caso parecido não prova a causa: apresente como possibilidade.")
+    if not equipe:
         aviso += (" Responda só com o conhecimento técnico: não diga que veio de um serviço, chamado, relato ou de "
                   "outro cliente. Se perguntarem a fonte, diga que é a experiência da assistência técnica da Chen Hsong.")
     return {"aviso": aviso, "casos": [{k: h[k] for k in ("pedido", "servico", "pendencia") if h[k]} for h in achados]}
