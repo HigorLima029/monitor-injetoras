@@ -301,3 +301,19 @@ def test_apagar_durante_a_leitura_nao_ressuscita(lendo):
     client, id, termina = lendo
     assert client.delete(f"/api/biblioteca/chy/{id}").status_code == 204
     assert termina() == []
+
+
+def test_documento_so_fica_pronto_depois_de_lido(lendo):
+    client, id, termina = lendo
+    assert client.get(f"/api/biblioteca/chy/{id}").json()["status"] == "aguardando"
+    assert [(i["status"], i["tem_texto"]) for i in termina()] == [("pronto", True)]
+
+
+def test_documento_interrompido_no_meio_e_lido_ao_abrir_a_lista(api):
+    client, _, _, _ = api
+    li = main._lib()
+    item = li.new_item("chy", "guia.txt", "Guia")
+    li.file_of(item).write_text("Ajuste da pressão de recalque", encoding="utf-8")
+    li.save(item)  # como se o servidor tivesse caído antes de ler
+    client.get("/api/biblioteca")
+    assert _wait(client, "chy", item["id"])["tem_texto"] is True

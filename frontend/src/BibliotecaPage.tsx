@@ -25,6 +25,8 @@ function lerHash(): { f?: string; i?: string; t?: number } {
 }
 
 function StatusChip({ it }: { it: LibItem }) {
+  if (it.tipo === 'documento' && it.status === 'aguardando')
+    return <span className="lib-chip wait"><Loader2 size={12} className="spin" aria-hidden="true" />Lendo</span>
   if (it.tipo === 'documento') return it.tem_texto ? <span className="lib-chip ok">A Senhora Chen lê</span> : <span className="lib-chip">Só download</span>
   if (it.status === 'aguardando' || it.status === 'transcrevendo')
     return <span className="lib-chip wait"><Loader2 size={12} className="spin" aria-hidden="true" />Transcrevendo</span>
@@ -270,7 +272,7 @@ function Visualizador({ familia, id, inicio, familias, podeEditar, onClose, onCh
                 </button>
               )}
             </div>
-            {pend && <p className="muted small"><Loader2 size={13} className="spin" aria-hidden="true" /> A Senhora Chen está assistindo ao vídeo. Leva uns segundos por minuto de vídeo.</p>}
+            {pend && <p className="muted small"><Loader2 size={13} className="spin" aria-hidden="true" /> {it.tipo === 'documento' ? 'A Senhora Chen está lendo o documento.' : 'A Senhora Chen está assistindo ao vídeo. Leva uns segundos por minuto de vídeo.'}</p>}
             {it.status === 'sem_transcricao' && podeEditar && (
               <div className="lib-sem">
                 <p className="small">{it.erro || 'Não consegui transcrever este vídeo.'}</p>

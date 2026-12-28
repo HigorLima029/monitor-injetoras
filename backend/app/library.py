@@ -235,7 +235,7 @@ class Library:
         return {"id": id, "familia": familia, "tipo": kind, "titulo": (titulo or Path(original_name).stem)[:120],
                 "arquivo": f"{id}{ext}", "nome_original": Path(original_name).name[:200],
                 "enviado_em": time.time(), "tamanho": 0,
-                "transcricao": [], "idioma": "", "status": "pronto" if kind == "documento" else "aguardando",
+                "transcricao": [], "idioma": "", "status": "aguardando",
                 "erro": "", "duracao": None}
 
     def delete(self, familia: str, id: str) -> bool:
