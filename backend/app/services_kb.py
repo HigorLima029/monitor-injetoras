@@ -56,6 +56,21 @@ _ROLE = re.compile(r"\b((?i:operador|operadora|encarregado|encarregada|superviso
                    r"(?:\s*:)?\s+(?:o |a )?)([A-ZÀ-Ý][^\W\d_]+(?:\s+(?:d[aeo]s?\s+)?[A-ZÀ-Ý][^\W\d_]+)*)")
 
 
+_NOT_NAME = re.compile(r"(?:.*(?:ou|eu|iu|ava|ram)|que|com|sem|nao|para|por|foi|esta|"
+                       r"tem|dos?|das?|de|em|no|na|ao|se|mas|ja|deve|pede|quer|diz)")
+
+
+def _mask_role(m: re.Match) -> str:
+    """Relato todo em maiúsculas: a palavra depois de "OPERADOR" pode ser nome ou verbo (INFORMOU)."""
+    name = m.group(2)
+    if len(name) > 1 and name.isupper():
+        first, _, rest = name.partition(" ")
+        if _NOT_NAME.fullmatch(_flat(first)):
+            return m.group(0)
+        return m.group(1) + MASK + (" " + rest if rest else "")
+    return m.group(1) + MASK
+
+
 def _flat(text: str) -> str:
     """Minúsculas e sem acento, com o MESMO tamanho do original (para mascarar na posição certa)."""
     return "".join((unicodedata.normalize("NFKD", c)[0].lower() or c)[:1] for c in text)
@@ -70,7 +85,7 @@ def redact(text: str, customers=(), people=(), common=frozenset()) -> str:
     aparecem nos relatos de vários outros clientes (termo comum, não identifica)."""
     for rx in _PATTERNS:
         text = rx.sub(MASK, text)
-    text = _ROLE.sub(lambda m: m.group(1) + MASK, text)
+    text = _ROLE.sub(_mask_role, text)
     secret = {w for w in _words(customers) if len(w) >= 3 and not w.isdigit()} - _GENERIC - set(common)
     secret |= {w for w in _words(people) if len(w) >= 3} - {"dos", "das"}
     secret |= _NAMES
@@ -107,16 +122,18 @@ class ServicesBase:
         used = defaultdict(set)
         names = _words(self._customers)
         for r in rows:
-            for w in _words([f"{r['orientation']} {r['report']}"]) & names:
+            for w in _words([f"{r['orientation']} {r['symptom']} {r['work']} {r['report']}"]) & names:
                 if w not in _words([r["customer"]]):
                     used[w].add(r["customer"])
         self._common = frozenset(w for w, cs in used.items() if len(cs) >= 3)
         docs = []
         for r in rows:
-            if len(r["report"]) < MIN_REPORT:
+            asked = "\n".join(dict.fromkeys(x for x in (r["symptom"], r["orientation"]) if x))
+            done = "\n".join(dict.fromkeys(x for x in (r["work"], r["report"]) if x))
+            if len(done) < MIN_REPORT:
                 continue
-            tf = Counter(tokens(f"{r['orientation']} {r['report']} {r['pendency']}"))
-            docs.append({**r, "tf": tf, "length": sum(tf.values()) or 1})
+            tf = Counter(tokens(f"{asked} {done} {r['pendency']}"))
+            docs.append({**r, "asked": asked, "done": done, "tf": tf, "length": sum(tf.values()) or 1})
         self._docs = docs
         self._df = Counter(t for d in docs for t in d["tf"])
         self._avg = sum(d["length"] for d in docs) / len(docs) if docs else 1.0
@@ -147,7 +164,7 @@ class ServicesBase:
                     / (d["tf"][t] + 1.4 * (0.3 + 0.7 * d["length"] / self._avg)) for t in hit)
             scored.append((s, d["task_id"], d))
         scored.sort(key=lambda x: x[:2], reverse=True)
-        return [{"task_id": d["task_id"], "pedido": self._clean(d["orientation"]), "servico": self._clean(d["report"]),
+        return [{"task_id": d["task_id"], "pedido": self._clean(d["asked"]), "servico": self._clean(d["done"]),
                  "pendencia": self._clean(d["pendency"]), "origem": {
                      "task_id": d["task_id"], "data": d["task_date"][:10], "tipo": d["task_type"],
                      "cliente": d["customer"], "tecnico": d["responsible"], "url": d["task_url"]}}

@@ -6,9 +6,11 @@ Fica num banco próprio (data/auvo.db): não mistura com os dados das máquinas.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from datetime import date, timedelta
 
 log = logging.getLogger("auvo")
@@ -31,6 +33,42 @@ def _text(v) -> str:
     return "" if v is None else str(v).strip()
 
 
+# Questionários: só entram as perguntas técnicas (lista do que PODE). Refeição, pernoite, pedágio, fotos,
+# nº de série, tensões e qualquer pergunta desconhecida (que pode ter nome de gente) nem são gravadas.
+_SYMPTOM = re.compile(r"sintoma|motivo do chamado|defeito|problema|falha")
+_WORK = re.compile(r"servicos? (executad|realizad)|servicios? (ejecutad|realizad)|solucao|causa|diagnostico|detalhamento|"
+                   r"^mecanic|^eletric|^processo|^comando|^hidraulic|pecas? (trocad|substituid)|^verificar|recomendac")
+_NOT_TEXT = re.compile(r"^fotos?\b|assinatura|^nome\b")
+_EMPTY_REPLY = {"ok", "sim", "nao", "si", "no", "na", "n/a", "true", "false", "feito", "nenhum", "nenhuma", "conforme", "normal"}
+
+
+def _plain(s: str) -> str:
+    s = "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def technical_answers(t: dict) -> tuple[str, str]:
+    """(problema, serviço) que o técnico escreveu nos questionários da tarefa."""
+    symptom, work = [], []
+    for form in t.get("questionnaires") or []:
+        for a in (form or {}).get("answers") or []:
+            if not isinstance(a, dict):
+                continue
+            label, reply = _text(a.get("questionDescription")), a.get("reply")
+            reply = ", ".join(_text(x) for x in reply) if isinstance(reply, list) else _text(reply)
+            q = _plain(label)
+            if (_plain(reply).strip(" .!") in _EMPTY_REPLY or len(re.findall(r"[^\W\d_]", reply)) < 4
+                    or re.match(r"https?://", reply) or _NOT_TEXT.search(q)):
+                continue
+            if _SYMPTOM.search(q):
+                symptom.append(reply)
+            elif _WORK.search(q):
+                line = f"{label.strip(' :')}: {reply}"
+                # o serviço executado vem primeiro: é o que não pode ser cortado
+                work.insert(0, line) if "execut" in q or "ejecut" in q else work.append(line)
+    return "\n".join(dict.fromkeys(symptom)), "\n".join(dict.fromkeys(work))
+
+
 def from_api(t: dict) -> dict:
     row = {col: _text(t.get(field)) for col, (_, field) in COLUMNS.items()}
     row["task_type"] = row["task_type"] or SEM_TIPO
@@ -39,6 +77,7 @@ def from_api(t: dict) -> dict:
     row["finished"] = 1 if t.get("finished") else 0
     row["task_url"] = _text(t.get("taskUrl"))
     row["last_update"] = _text(t.get("dateLastUpdate"))
+    row["symptom"], row["work"] = technical_answers(t)
     return row
 
 
@@ -60,10 +99,15 @@ class AuvoStore:
                 CREATE TABLE IF NOT EXISTS auvo_meta (key TEXT PRIMARY KEY, value TEXT);
                 """
             )
+            have = {r["name"] for r in self.db.execute("PRAGMA table_info(auvo_tasks)")}
+            if "work" not in have:  # banco de antes dos questionários: cria e busca o período todo de novo
+                self.db.execute("ALTER TABLE auvo_tasks ADD COLUMN symptom TEXT NOT NULL DEFAULT ''")
+                self.db.execute("ALTER TABLE auvo_tasks ADD COLUMN work TEXT NOT NULL DEFAULT ''")
+                self.db.execute("DELETE FROM auvo_meta WHERE key='backfill_days'")
 
     def upsert(self, rows: list[dict]) -> int:
         now = time.time()
-        cols = ["task_id", "customer_id", "finished", "task_url", "last_update", *COLUMNS]
+        cols = ["task_id", "customer_id", "finished", "task_url", "last_update", "symptom", "work", *COLUMNS]
         sql = (f"INSERT INTO auvo_tasks ({','.join(cols)}, synced_at) VALUES ({','.join('?' * len(cols))}, ?) "
                f"ON CONFLICT(task_id) DO UPDATE SET " + ", ".join(f"{c}=excluded.{c}" for c in cols[1:])
                + ", synced_at=excluded.synced_at")
@@ -99,8 +143,8 @@ class AuvoStore:
         """Tarefas concluídas com relato (base de conhecimento da Senhora Chen)."""
         with self.lock:
             return [dict(r) for r in self.db.execute(
-                "SELECT task_id, task_date, task_type, responsible, customer, orientation, report, pendency, task_url "
-                "FROM auvo_tasks WHERE finished=1 AND report != ''")]
+                "SELECT task_id, task_date, task_type, responsible, customer, orientation, report, pendency, "
+                "task_url, symptom, work FROM auvo_tasks WHERE finished=1 AND (report != '' OR work != '')")]
 
     def names(self) -> tuple[list[str], list[str]]:
         """Todos os clientes e técnicos já vistos (para tirar os nomes dos textos)."""

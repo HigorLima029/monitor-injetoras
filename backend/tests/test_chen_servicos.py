@@ -149,3 +149,69 @@ def test_nome_fora_da_lista_sai_pelo_contexto(texto, some, fica):
 def test_contexto_nao_come_texto_tecnico():
     for t in ("O cliente informou que a bomba fazia ruído", "O operador relatou alarme na zona 3", "Técnico trocou o termopar"):
         assert redact(t) == t
+
+
+# ---- questionários preenchidos pelos técnicos ----
+def _quest(**respostas):
+    return [{"itemId": "1", "questionnaireDescription": "Ficha", "answers": [
+        {"questionId": i, "questionDescription": p, "reply": r} for i, (p, r) in enumerate(respostas.items())]}]
+
+
+FICHA = {"Motivo do chamado/ Sintomas": "Rosca não recua na dosagem", "Serviços Executados": "Substituída a válvula proporcional e refeito o zero do transdutor",
+         "Elétrico ": "Sinal do transdutor oscilando", "Processo ": "Sim", "VERIFICAR CONECTORES / BORNEIRAS DO PAINEL ": "OK",
+         "Almoço ": "Restaurante do Zeca 45,00", "R+S+T": "380", "Acompanhante": "Jucelino Prates",
+         "Fotos del servicio ejecutado": "https://auvo.example/foto.jpg", "NÚMERO DE SÉRIE ": "XK99812"}
+
+
+def test_questionario_vira_problema_e_solucao(store):
+    store.upsert([from_api(_task(1, orientation="Visita", report="", questionnaires=_quest(**FICHA)))])
+    achado = ServicesBase(store).search("rosca não recua dosagem")[0]
+    assert "Rosca não recua" in achado["pedido"]
+    assert "válvula proporcional" in achado["servico"] and "Elétrico: Sinal do transdutor" in achado["servico"]
+
+
+def test_so_guarda_resposta_tecnica(store):
+    store.upsert([from_api(_task(1, questionnaires=_quest(**FICHA)))])
+    guardado = json.dumps([dict(r) for r in store.db.execute("SELECT * FROM auvo_tasks")], ensure_ascii=False)
+    for x in ("Zeca", "Jucelino", "foto.jpg", "XK99812", "380", "Processo", "BORNEIRAS"):
+        assert x not in guardado, x
+
+
+@pytest.mark.parametrize("q", [None, [], [{"answers": None}], [{"answers": [{"questionDescription": None, "reply": None}, None]}],
+                               [{"answers": [{"questionDescription": "Serviços Executados", "reply": ["Trocado o filtro", "Limpeza"]}]}]])
+def test_questionario_vazio_ou_estranho_nao_quebra(store, q):
+    assert store.upsert([from_api(_task(1, questionnaires=q))]) == 1
+
+
+def test_banco_antigo_ganha_as_colunas_e_busca_tudo_de_novo_uma_vez(tmp_path):
+    import sqlite3
+    p = str(tmp_path / "velho.db")
+    db = sqlite3.connect(p)
+    db.executescript("""CREATE TABLE auvo_tasks (task_id INTEGER PRIMARY KEY, creation_date TEXT, task_date TEXT, task_type TEXT,
+        responsible TEXT, customer_id INTEGER, customer TEXT, orientation TEXT, report TEXT, pendency TEXT, finished INTEGER,
+        task_url TEXT, last_update TEXT, synced_at REAL);
+        CREATE TABLE auvo_meta (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO auvo_meta VALUES ('backfill_days','365'), ('last_sync','1');""")
+    db.commit(); db.close()
+    pedidos = []
+
+    class Cli:
+        def iter_tasks(self, start, end):
+            pedidos.append(start)
+            return [_task(1, questionnaires=_quest(**FICHA))]
+
+    for _ in range(2):  # reinicia o Monitor duas vezes
+        s = AuvoStore(p)
+        assert AuvoSync(Cli(), s, backfill_days=365, recent_days=30, today=lambda: date(2026, 11, 25)).run()["ok"]
+        s.close()
+    assert pedidos == ["2025-11-25", "2026-10-26"]
+
+
+def test_texto_em_maiusculas_tira_o_nome_e_deixa_o_servico():
+    out = redact("OPERADOR CLAUDINEI INFORMOU QUE A BOMBA PAROU. TÉCNICO TROCOU O TERMOPAR DA ZONA 3")
+    assert "CLAUDINEI" not in out and "INFORMOU QUE A BOMBA PAROU" in out and "TROCOU O TERMOPAR DA ZONA 3" in out
+
+
+@pytest.mark.parametrize("nome", ["LINDOMAR", "ADEMIR", "ORLANDO", "CONRADO", "JURACIA"])
+def test_nome_em_maiusculas_parecido_com_verbo_sai(nome):
+    assert nome not in redact(f"FALEI COM O OPERADOR {nome} SOBRE A BOMBA")
