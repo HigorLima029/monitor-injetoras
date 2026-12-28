@@ -50,7 +50,7 @@ export function LoginPage({ onLogged, expired }: { onLogged: (me: Me) => void; e
       <form className="panel login-card" onSubmit={submit} noValidate aria-labelledby="login-title">
         <div className="login-brand">
           <Factory size={28} aria-hidden="true" />
-          <div><strong id="login-title">Monitor de Injetoras</strong><span>Entre para ver as suas máquinas</span></div>
+          <div><strong id="login-title">CH Pulse</strong><span>Entre para ver as suas máquinas</span></div>
         </div>
         {expired && !error && (
           <div className="banner" role="status"><AlertTriangle size={18} aria-hidden="true" /><p>Sua sessão terminou. Entre de novo.</p></div>

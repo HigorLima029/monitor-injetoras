@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import modules as modules_mod
+from . import notify_prefs as notify_mod
 from .branding import normalize_color
 from .machines import MachineStore
 from .security import hash_password, new_token, password_problem, token_hash, verify_password
@@ -56,6 +57,11 @@ CREATE TABLE IF NOT EXISTS support_grants (
     starts REAL NOT NULL,
     expires REAL NOT NULL,
     ended_at REAL
+);
+CREATE TABLE IF NOT EXISTS notify_prefs (
+    user_id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL DEFAULT '',
+    prefs TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -403,6 +409,28 @@ class AccountStore:
                 "UPDATE support_grants SET ended_at=? WHERE machine_id=? AND ended_at IS NULL AND expires>?",
                 (now, machine_id, now))
         return cur.rowcount > 0
+
+    # --- notificações por e-mail ---
+    def get_notify(self, user_id: int) -> tuple[str, dict]:
+        """(e-mail, preferências já com os padrões). Quem nunca salvou: sem e-mail, padrões."""
+        with self._lock:
+            row = self._conn.execute("SELECT email, prefs FROM notify_prefs WHERE user_id=?", (user_id,)).fetchone()
+        if row is None:
+            return "", notify_mod.normalize({})
+        try:
+            raw = json.loads(row[1] or "{}")
+        except ValueError:
+            raw = {}
+        return row[0], notify_mod.normalize(raw)
+
+    def set_notify(self, user_id: int, email: str, prefs: dict) -> tuple[str, dict]:
+        prefs = notify_mod.normalize(prefs)  # ValueError se algo estiver fora do lugar
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO notify_prefs(user_id, email, prefs) VALUES (?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET email=excluded.email, prefs=excluded.prefs",
+                (user_id, email, json.dumps(prefs)))
+        return email, prefs
 
     # --- auditoria ---
     def log(self, action: str, user: User | None, *, machine_id: int | None = None,

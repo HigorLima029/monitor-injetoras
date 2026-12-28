@@ -73,7 +73,7 @@ def verify_totp(secret: str, code: str, at: float | None = None, window: int = 1
     return ok
 
 
-def otpauth_uri(secret: str, username: str, issuer: str = "Monitor de Injetoras") -> str:
+def otpauth_uri(secret: str, username: str, issuer: str = "CH Pulse") -> str:
     label = f"{quote(issuer, safe='')}:{quote(username, safe='')}"
     return (f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer, safe='')}"
             "&algorithm=SHA1&digits=6&period=30")

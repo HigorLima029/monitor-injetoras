@@ -1,4 +1,4 @@
-"""API do Monitor de Injetoras: REST + WebSocket, e serve o frontend compilado."""
+"""API do CH Pulse (monitor de injetoras): REST + WebSocket, e serve o frontend compilado."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import admin_api, auth, authz, branding
+from . import admin_api, auth, authz, branding, notify_api
 from . import oee as oee_calc
 from . import charts, reports
 from . import compare as compare_calc
@@ -117,11 +117,12 @@ async def lifespan(app: FastAPI):
             accounts.close()
 
 
-app = FastAPI(title="Monitor de Injetoras", lifespan=lifespan,
+app = FastAPI(title="CH Pulse", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)  # sem docs públicas
 app.add_middleware(auth.AuthMiddleware)
 app.include_router(auth.router)
 app.include_router(admin_api.router)
+app.include_router(notify_api.router)
 
 
 def _fleet() -> Fleet:

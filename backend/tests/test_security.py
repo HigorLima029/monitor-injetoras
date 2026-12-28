@@ -34,9 +34,9 @@ def test_totp_entradas_invalidas():
 
 
 def test_uri_otpauth():
-    assert otpauth_uri("ABC", "higor").startswith("otpauth://totp/Monitor%20de%20Injetoras:higor?secret=ABC")
+    assert otpauth_uri("ABC", "higor").startswith("otpauth://totp/CH%20Pulse:higor?secret=ABC")
     assert otpauth_uri("ABC", "higor").endswith(
-        "&issuer=Monitor%20de%20Injetoras&algorithm=SHA1&digits=6&period=30")
+        "&issuer=CH%20Pulse&algorithm=SHA1&digits=6&period=30")
 
 
 def test_segredo_e_tokens():
