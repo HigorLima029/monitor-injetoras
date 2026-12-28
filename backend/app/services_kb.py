@@ -11,7 +11,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 
-from .knowledge import tokens
+from .knowledge import tokens as _tokens
 
 MIN_REPORT = 40      # relato menor que isso ("ok", "feito") não ensina nada
 MAX_RESULTS = 3
@@ -69,6 +69,17 @@ def _mask_role(m: re.Match) -> str:
             return m.group(0)
         return m.group(1) + MASK + (" " + rest if rest else "")
     return m.group(1) + MASK
+
+
+# palavras de conversa que não dizem nada do defeito
+_CHAT = set("""pode podem podia ser sera esta estao estava ta tao foi fica ficou quando aqui algo alguem alguma algum
+parecido parecida acontece acontecendo fazer feito tudo certo ja resolvemos resolver ajuda saber costuma comum causa
+tem ter vai cliente visita tecnico""".split())
+
+
+def tokens(text: str) -> list[str]:
+    """Como nos manuais, mas só com o começo da palavra: "recuando", "recua" e "recuo" são o mesmo caso."""
+    return [t[:4] if t.isalpha() and len(t) > 4 else t for t in _tokens(text) if t not in _CHAT]
 
 
 def _flat(text: str) -> str:

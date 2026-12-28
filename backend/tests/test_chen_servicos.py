@@ -215,3 +215,10 @@ def test_texto_em_maiusculas_tira_o_nome_e_deixa_o_servico():
 @pytest.mark.parametrize("nome", ["LINDOMAR", "ADEMIR", "ORLANDO", "CONRADO", "JURACIA"])
 def test_nome_em_maiusculas_parecido_com_verbo_sai(nome):
     assert nome not in redact(f"FALEI COM O OPERADOR {nome} SOBRE A BOMBA")
+
+
+def test_acha_o_mesmo_defeito_com_outra_forma_da_palavra(store):
+    store.upsert([from_api(_task(1, orientation="Dosagem não recua", report="Trocada a válvula proporcional e refeito o zero do transdutor.")),
+                  from_api(_task(2, orientation="Visita", report="Pode ser feito o treinamento quando o cliente quiser, está tudo certo."))])
+    kb = ServicesBase(store)
+    assert [h["task_id"] for h in kb.search("a máquina não está recuando quando dosa, o que pode ser?")] == [1]
