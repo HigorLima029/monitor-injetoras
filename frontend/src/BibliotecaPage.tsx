@@ -25,6 +25,8 @@ function lerHash(): { f?: string; i?: string; t?: number } {
 }
 
 function StatusChip({ it }: { it: LibItem }) {
+  if (it.tipo === 'documento' && it.status === 'aguardando')
+    return <span className="lib-chip wait"><Loader2 size={12} className="spin" aria-hidden="true" />Lendo</span>
   if (it.tipo === 'documento') return it.tem_texto ? <span className="lib-chip ok">A Senhora Chen lê</span> : <span className="lib-chip">Só download</span>
   if (it.status === 'aguardando' || it.status === 'transcrevendo')
     return <span className="lib-chip wait"><Loader2 size={12} className="spin" aria-hidden="true" />Transcrevendo</span>

@@ -254,3 +254,66 @@ def test_cliente_ve_e_assiste_mas_so_a_equipe_muda(api, client_as, accounts):
 def test_biblioteca_precisa_de_login(api):
     from tests.conftest import HttpsClient
     assert HttpsClient().get("/api/biblioteca").status_code == 401
+
+
+@pytest.fixture
+def lendo(api, monkeypatch):
+    """Envia um documento e segura a leitura do texto no meio, para mexer nele enquanto isso."""
+    import threading
+    client, _, settings, _ = api
+    comecou, segue, gravou = threading.Event(), threading.Event(), threading.Event()
+    real, aplica = library.Library.extract_text, library.Library.apply
+
+    def extract(self, item):
+        real(self, item)
+        comecou.set()
+        segue.wait(5)
+
+    def apply(self, *a, **k):
+        try:
+            return aplica(self, *a, **k)
+        finally:
+            gravou.set()
+
+    monkeypatch.setattr(library.Library, "extract_text", extract)
+    monkeypatch.setattr(library.Library, "apply", apply)
+    monkeypatch.setattr(main.app.state, "auvo", None, raising=False)  # não sincroniza o Auvo de verdade
+    with client:  # um só loop: a leitura segue viva entre os pedidos
+        item = client.post("/api/biblioteca/chy?nome=m.txt&titulo=Manual", content="Ajuste da pressão".encode()).json()
+        assert comecou.wait(5)
+
+        def termina():
+            segue.set()
+            assert gravou.wait(5)
+            return client.get("/api/biblioteca").json()["itens"]
+
+        yield client, item["id"], termina
+
+
+def test_mudar_de_painel_durante_a_leitura_nao_duplica_e_guarda_o_texto(lendo):
+    client, id, termina = lendo
+    assert client.patch(f"/api/biblioteca/chy/{id}", json={"titulo": "Novo", "familia": "br"}).status_code == 200
+    itens = termina()
+    assert [(i["familia"], i["titulo"], i["tem_texto"]) for i in itens] == [("br", "Novo", True)]
+
+
+def test_apagar_durante_a_leitura_nao_ressuscita(lendo):
+    client, id, termina = lendo
+    assert client.delete(f"/api/biblioteca/chy/{id}").status_code == 204
+    assert termina() == []
+
+
+def test_documento_so_fica_pronto_depois_de_lido(lendo):
+    client, id, termina = lendo
+    assert client.get(f"/api/biblioteca/chy/{id}").json()["status"] == "aguardando"
+    assert [(i["status"], i["tem_texto"]) for i in termina()] == [("pronto", True)]
+
+
+def test_documento_interrompido_no_meio_e_lido_ao_abrir_a_lista(api):
+    client, _, _, _ = api
+    li = main._lib()
+    item = li.new_item("chy", "guia.txt", "Guia")
+    li.file_of(item).write_text("Ajuste da pressão de recalque", encoding="utf-8")
+    li.save(item)  # como se o servidor tivesse caído antes de ler
+    client.get("/api/biblioteca")
+    assert _wait(client, "chy", item["id"])["tem_texto"] is True

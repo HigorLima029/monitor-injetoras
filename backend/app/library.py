@@ -18,6 +18,7 @@ import logging
 import math
 import re
 import secrets
+import threading
 import time
 import unicodedata
 from collections import Counter
@@ -173,6 +174,7 @@ def _windows(segments: list[dict]) -> list[list[tuple[float, str]]]:
 class Library:
     def __init__(self, folder: str):
         self.folder = Path(folder or "data/biblioteca")
+        self.lock = threading.RLock()  # ler, mudar e gravar um item sem outro gravar no meio
         self._stamp: tuple = ()
         self._chunks: list[_Chunk] = []
         self._df: Counter = Counter()
@@ -211,6 +213,16 @@ class Library:
         tmp.write_text(json.dumps(item, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(p)
 
+    def apply(self, id: str, **changes) -> dict | None:
+        """Grava só estes campos no item como ele está AGORA: se mudou de painel ou de título durante
+        a leitura, vale o novo; se foi apagado, não volta (devolve None)."""
+        with self.lock:
+            item = next((i for i in (self.get(f, id) for f in FAMILIAS) if i), None)
+            if item is not None:
+                item.update(changes)
+                self.save(item)
+            return item
+
     def new_item(self, familia: str, original_name: str, titulo: str) -> dict:
         ext = Path(original_name).suffix.lower()
         kind = kind_of(original_name)
@@ -223,17 +235,18 @@ class Library:
         return {"id": id, "familia": familia, "tipo": kind, "titulo": (titulo or Path(original_name).stem)[:120],
                 "arquivo": f"{id}{ext}", "nome_original": Path(original_name).name[:200],
                 "enviado_em": time.time(), "tamanho": 0,
-                "transcricao": [], "idioma": "", "status": "pronto" if kind == "documento" else "aguardando",
+                "transcricao": [], "idioma": "", "status": "aguardando",
                 "erro": "", "duracao": None}
 
     def delete(self, familia: str, id: str) -> bool:
-        item = self.get(familia, id)
-        if item is None:
-            return False
-        self.file_of(item).unlink(missing_ok=True)
-        self._meta_path(familia, id).unlink(missing_ok=True)
-        (self.dir(familia) / f"{id}.txt").unlink(missing_ok=True)
-        return True
+        with self.lock:
+            item = self.get(familia, id)
+            if item is None:
+                return False
+            self.file_of(item).unlink(missing_ok=True)
+            self._meta_path(familia, id).unlink(missing_ok=True)
+            (self.dir(familia) / f"{id}.txt").unlink(missing_ok=True)
+            return True
 
     def items(self, familias: list[str] | None = None) -> list[dict]:
         out = []
