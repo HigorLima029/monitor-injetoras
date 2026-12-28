@@ -48,6 +48,7 @@ export function Overview({ info, live, tokens, api }: PageProps) {
   const hist = useHistory(api, ['CycleMonitor'], 480)
   const v = live?.values ?? {}
   const active = live?.status.active_alarms.length ?? 0
+  const semLeitura = !live?.status.connected
   const scrap = scrapPct(prod)
   const since = (tag: string) => alarms?.events.find((e) => e.tag === tag && e.ended === null)?.started
   const beckhoff = info.profile === 'ads'
@@ -79,8 +80,8 @@ export function Overview({ info, live, tokens, api }: PageProps) {
           value={fmt(scrap, 1)} unit={scrap === null ? undefined : '%'}
           sub={`${fmt(prod?.bad ?? null, 0)} peças ruins`} />
         <Tile icon={<AlertTriangle size={16} aria-hidden="true" />} label="Alarmes ativos"
-          value={String(active)} alert={active > 0}
-          sub={`${alarms?.monitored ?? '—'} tipos de alarme acompanhados`} />
+          value={semLeitura ? '—' : String(active)} alert={active > 0}
+          sub={semLeitura ? 'Sem comunicação com a máquina' : `${alarms?.monitored ?? '—'} tipos de alarme acompanhados`} />
         {comModo && (
           <Tile icon={<SlidersHorizontal size={16} aria-hidden="true" />} label="Modo de operação"
             value={modo === null ? '—' : (MODOS_BECKHOFF[modo] ?? `Código ${modo}`)}
@@ -112,7 +113,7 @@ export function Overview({ info, live, tokens, api }: PageProps) {
 
       <section className="panel">
         <div className="panel-head"><h2>Alarmes ativos</h2></div>
-        <AlarmList items={(alarms?.active ?? []).map((a) => {
+        <AlarmList offline={alarms?.online === false} items={(alarms?.active ?? []).map((a) => {
           const s = since(a.tag)
           return { ...a, when: s ? `desde ${dateTime(s)}` : undefined }
         })} />
@@ -265,7 +266,7 @@ export function AlarmsPage({ now, api }: PageProps) {
     for (const e of events) {
       const r = m.get(e.tag) ?? { label: e.label, n: 0, secs: 0 }
       r.n += 1
-      r.secs += (e.ended ?? now) - e.started
+      r.secs += Math.max(0, (e.ended ?? e.last_seen ?? now) - e.started)
       m.set(e.tag, r)
     }
     return [...m.values()].sort((a, b) => b.secs - a.secs).slice(0, 8)
@@ -284,7 +285,7 @@ export function AlarmsPage({ now, api }: PageProps) {
       </div>
       <section className="panel">
         <div className="panel-head"><h2>Ativos agora</h2></div>
-        <AlarmList items={alarms?.active ?? []} />
+        <AlarmList offline={alarms?.online === false} items={alarms?.active ?? []} />
       </section>
       <div className="grid two">
         <section className="panel">
@@ -322,7 +323,9 @@ export function AlarmsPage({ now, api }: PageProps) {
                     <tr key={`${e.tag}-${e.started}`}>
                       <td>{e.label}</td>
                       <td className="num">{dateTime(e.started)}</td>
-                      <td className="value">{e.ended === null
+                      <td className="value">{e.last_seen !== null
+                        ? <span className="muted">sem comunicação desde {dateTime(e.last_seen)}</span>
+                        : e.ended === null
                         ? <span className="pill-active">ativo há {duration(now - e.started)}</span>
                         : duration(e.ended - e.started)}</td>
                     </tr>

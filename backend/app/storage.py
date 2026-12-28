@@ -107,6 +107,11 @@ class Storage(StopStorageMixin, ParamStorageMixin, PeripheralEventsMixin):
             ).fetchone()
         return None if row is None else row[0]
 
+    def last_sample_ts(self) -> float | None:
+        """Hora da última leitura guardada."""
+        with self._lock:
+            return self._conn.execute("SELECT MAX(ts) FROM samples").fetchone()[0]
+
     def first_value_since(self, tag: str, since: float) -> float | None:
         with self._lock:
             row = self._conn.execute(

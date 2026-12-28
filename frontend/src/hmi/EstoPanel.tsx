@@ -520,6 +520,7 @@ function AlarmScreen({ api }: { api: (path: string) => string }) {
       <section className="e-sec">
         <h3 className="e-h">Alarmes ativos</h3>
         {!alarms ? <p className="e-na">Carregando…</p>
+          : !alarms.online ? <p className="e-na">Sem comunicação com a máquina.</p>
           : alarms.active.length === 0 ? <p className="e-na">Nenhum alarme ativo.</p>
             : <ul className="e-alarms">{alarms.active.map((a) => <li key={a.tag}><AlertTriangle size={15} aria-hidden="true" /> {a.label}</li>)}</ul>}
       </section>
@@ -530,7 +531,7 @@ function AlarmScreen({ api }: { api: (path: string) => string }) {
             <thead><tr><th>Alarme</th><th>Início</th><th>Fim</th></tr></thead>
             <tbody>
               {alarms.events.slice(0, 30).map((e, i) => (
-                <tr key={`${e.tag}-${e.started}-${i}`}><td>{e.label}</td><td>{fmtTime(e.started)}</td><td>{e.ended ? fmtTime(e.ended) : 'ativo'}</td></tr>
+                <tr key={`${e.tag}-${e.started}-${i}`}><td>{e.label}</td><td>{fmtTime(e.started)}</td><td>{e.ended ? fmtTime(e.ended) : e.last_seen !== null ? 'sem comunicação' : 'ativo'}</td></tr>
               ))}
             </tbody>
           </table>

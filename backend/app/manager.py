@@ -139,6 +139,7 @@ class Fleet:
         self.source_factory = source_factory  # testes: fábrica(machine) -> fonte
         self.bridge_factory = bridge_factory  # testes: fábrica(machine) -> ponte (sem Wine/Xvfb)
         self.peripheral_source_factory = peripheral_source_factory  # testes: fábrica(periférico) -> fonte
+        self.on_alarms = None  # (id da máquina, alarmes novos, hora) -> aviso por e-mail; o app liga
         self.clock = clock
         self.close_timeout = CLOSE_TIMEOUT
         self.tick_interval = TICK_INTERVAL
@@ -307,7 +308,8 @@ class Fleet:
             return Collector(source, storage, poll, s.full_poll_seconds, s.retention_days,
                              cavities=lambda: store.active_cavities(mid),
                              stop_min_seconds=lambda: (store.get(mid) or m).stop_min_seconds,
-                             on_pieces=lambda n: store.add_order_pieces(mid, n))
+                             on_pieces=lambda n: store.add_order_pieces(mid, n),
+                             on_alarms=lambda tags, ts: self.on_alarms and self.on_alarms(mid, tags, ts))
         except Exception:
             storage.close()
             raise
@@ -623,8 +625,8 @@ class Fleet:
         if c is None:
             return {"online": None, "state": None, "latency_ms": latency, "checked": checked,
                     "active_alarms": 0}
-        return {"online": c.connected and not c.stale, "state": c.machine_state(),
-                "latency_ms": latency, "checked": checked, "active_alarms": len(c.active_alarms)}
+        return {"online": c.online, "state": c.machine_state(),
+                "latency_ms": latency, "checked": checked, "active_alarms": len(c.current_alarms)}
 
     async def probe(self, host: str, port: int, timeout: float = PROBE_TIMEOUT) -> float | None:
         t0 = time.perf_counter()

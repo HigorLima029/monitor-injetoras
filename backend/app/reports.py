@@ -123,7 +123,11 @@ def build(kind: str, storage, store, machine, start: float, end: float, pieces_p
 
     if kind == "alarmes":
         evs = sorted(storage.alarm_events(start, limit=10000), key=lambda e: e["started"])
-        rows = [[_dt(e["started"]), _dt(e["ended"]) or "ativo", _min((e["ended"] or now) - e["started"]),
+        # alarme sem fim e máquina parada de responder: conta só até a última leitura
+        last = storage.last_sample_ts()
+        lost = last is not None and now - last > 120
+        until, open_ = (last, "sem comunicação") if lost else (now, "ativo")
+        rows = [[_dt(e["started"]), _dt(e["ended"]) or open_, _min(max(0.0, (e["ended"] or until) - e["started"])),
                  alarm_label(e["tag"])] for e in evs]
         return Table(kind, ["Início", "Fim", "Duração (min)", "Alarme"], rows)
 

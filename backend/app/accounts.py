@@ -351,6 +351,9 @@ class AccountStore:
             return c is not None and c.active
         return True
 
+    def can_enter(self, u: User) -> bool:
+        return self._can_enter(u)
+
     # --- sessões ---
     def create_session(self, user_id: int, ip: str, now: float | None = None) -> str:
         now = time.time() if now is None else now
