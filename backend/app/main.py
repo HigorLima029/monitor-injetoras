@@ -1440,11 +1440,15 @@ async def _process_item(familia: str, id: str) -> None:
         return
     if item["tipo"] == "documento":
         await asyncio.to_thread(library.extract_text, item)
-        item["status"] = "pronto"
-        library.save(item)
+        now = next((i for i in (library.get(f, id) for f in FAMILIAS) if i), None)
+        if now and "texto_paginas" not in item and now["familia"] != item["familia"]:
+            item = now  # mudou de painel antes de abrir o arquivo: lê no lugar novo
+            await asyncio.to_thread(library.extract_text, item)
+        text = {"texto_paginas": item["texto_paginas"]} if "texto_paginas" in item else {}
+        library.apply(id, status="pronto", **text)
         return
-    item.update(status="transcrevendo", erro="")
-    library.save(item)
+    if library.apply(id, status="transcrevendo", erro="") is None:
+        return
     duration = None
     try:
         if not _assistant().video_stt_ready:
@@ -1459,22 +1463,12 @@ async def _process_item(familia: str, id: str) -> None:
                     s["pt"] = t
             except AssistantError as exc:  # sem tradução a transcrição original ainda serve
                 log.warning("tradução da transcrição falhou: %s", exc)
-        current = library.get(familia, id)
-        if current is None:  # apagado enquanto transcrevia
-            return
-        current.update(transcricao=segs, idioma=lang, duracao=duration, status="pronto", erro="")
-        library.save(current)
+        library.apply(id, transcricao=segs, idioma=lang, duracao=duration, status="pronto", erro="")
     except AssistantError as exc:
-        current = library.get(familia, id)
-        if current is not None:
-            current.update(status="sem_transcricao", erro=str(exc), duracao=duration)
-            library.save(current)
+        library.apply(id, status="sem_transcricao", erro=str(exc), duracao=duration)
     except Exception:
         log.exception("falha ao processar %s/%s", familia, id)
-        current = library.get(familia, id)
-        if current is not None:
-            current.update(status="sem_transcricao", erro="Erro inesperado ao transcrever. Veja o log do Monitor.")
-            library.save(current)
+        library.apply(id, status="sem_transcricao", erro="Erro inesperado ao transcrever. Veja o log do Monitor.")
 
 
 def _start_processing(familia: str, id: str) -> None:
@@ -1586,22 +1580,23 @@ def biblioteca_update(familia: str, id: str, body: LibItemUpdate, request: Reque
     antes = _lib_item_or_404(familia, id).get("titulo")
     """Renomeia ou muda de painel (ex.: vídeo enviado para a CHY que era da B&R)."""
     library = _lib()
-    item = _lib_item_or_404(familia, id)
-    if body.titulo is not None:
-        if not body.titulo.strip():
-            raise HTTPException(422, "O título não pode ficar vazio.")
-        item["titulo"] = body.titulo.strip()[:120]
-    if body.familia and body.familia != familia:
-        if body.familia not in FAMILIAS:
-            raise HTTPException(422, "Painel desconhecido.")
-        if item.get("status") == "transcrevendo":
-            raise HTTPException(409, "Espere terminar a transcrição para mudar de painel.")
-        new_dir = library.dir(body.familia)
-        new_dir.mkdir(parents=True, exist_ok=True)
-        library.file_of(item).replace(new_dir / item["arquivo"])
-        library.dir(familia).joinpath(f"{id}.json").unlink(missing_ok=True)
-        item["familia"] = body.familia
-    library.save(item)
+    with library.lock:
+        item = _lib_item_or_404(familia, id)
+        if body.titulo is not None:
+            if not body.titulo.strip():
+                raise HTTPException(422, "O título não pode ficar vazio.")
+            item["titulo"] = body.titulo.strip()[:120]
+        if body.familia and body.familia != familia:
+            if body.familia not in FAMILIAS:
+                raise HTTPException(422, "Painel desconhecido.")
+            if item.get("status") == "transcrevendo":
+                raise HTTPException(409, "Espere terminar a transcrição para mudar de painel.")
+            new_dir = library.dir(body.familia)
+            new_dir.mkdir(parents=True, exist_ok=True)
+            library.file_of(item).replace(new_dir / item["arquivo"])
+            library.dir(familia).joinpath(f"{id}.json").unlink(missing_ok=True)
+            item["familia"] = body.familia
+        library.save(item)
     _lib_audit(request, user, f"alterou \"{antes}\" na biblioteca (agora \"{item['titulo']}\", "
                               f"{FAMILIAS[item['familia']]})")
     return Library.public(item)
