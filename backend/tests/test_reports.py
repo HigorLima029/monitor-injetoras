@@ -62,7 +62,8 @@ def test_excel_completo_tem_uma_aba_por_relatorio(rp):
     resumo = {row[0]: row[1] for row in wb["Resumo"].iter_rows(min_row=2, values_only=True)}
     assert resumo["Máquina"] == "JM208 B&R" and resumo["Cliente"] == "Plásticos ABC"
     assert wb["Ordens de produção"]["A2"].value == "OP-1"
-    assert wb["Alteração de parâmetros"]["D2"].value == 10.5
+    par = wb["Alteração de parâmetros"]
+    assert par["B2"].value == "Contrapressão" and par["D2"].value == 10.5 and par["E2"].value == "BackPress"
 
 
 def test_pdf(rp):
@@ -114,7 +115,7 @@ def _pdf_info(content):
 
 def test_pdf_sem_logo_fica_como_antes(rp):
     images, text = _pdf_info(rp.c.get(rp.url + "?kind=motivos&format=pdf").content)
-    assert images == 0 and "powered by Chen Hsong" not in text
+    assert images == 1 and "CH Pulse" in text and "powered by Chen Hsong" not in text  # logo da Chen Hsong
     assert "Página 1" in text
 
 
@@ -125,7 +126,7 @@ def test_pdf_leva_o_logo_do_cliente(rp, client_as):
     for who in (rp.c, client_as("tecnico")):  # o cliente e a equipe recebem o mesmo PDF
         images, text = _pdf_info(who.get(rp.url + "?kind=completo&format=pdf").content)
         assert images >= 1, "o logo do cliente deveria estar no PDF"
-        assert "powered by Chen Hsong" in text
+        assert "CH Pulse · powered by Chen Hsong" in text
 
 
 def test_pdf_com_logo_quebrado_nao_falha():

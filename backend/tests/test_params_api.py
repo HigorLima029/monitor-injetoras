@@ -40,7 +40,7 @@ def test_historico_e_ignorar_por_maquina(pr, client_as):
     url = f"/api/machines/{pr.ma}"
     r = cli.get(url + "/param-changes?hours=1").json()
     labels = {c["tag"]: c["label"] for c in r["changes"]}
-    assert labels["Clamp1Pres"] == "Clamp1 Pres" and len(r["changes"]) == 2
+    assert labels["Clamp1Pres"] == "Fechamento, estágio 1: pressão" and len(r["changes"]) == 2
     assert cli.put(url + "/param-ignore", json={"tag": "Clamp1Pres"}).status_code == 200
     r = cli.get(url + "/param-changes?hours=1").json()
     assert [c["tag"] for c in r["changes"]] == ["TempZ1"] and r["ignored"][0]["tag"] == "Clamp1Pres"
@@ -59,5 +59,5 @@ def test_ignorar_fica_nos_registros(pr, client_as, accounts):
     rows = [r for r in accounts.audit() if r["machine_id"] == pr.ma and r["action"] == "cadastro"]
     assert len(rows) == 2 and all(r["client_id"] == pr.abc for r in rows)
     assert {r["detail"] for r in rows} == {
-        "parou de acompanhar Clamp1 Pres na máquina Injetora ABC",
-        "voltou a acompanhar Clamp1 Pres na máquina Injetora ABC"}
+        "parou de acompanhar Fechamento, estágio 1: pressão na máquina Injetora ABC",
+        "voltou a acompanhar Fechamento, estágio 1: pressão na máquina Injetora ABC"}

@@ -9,9 +9,11 @@ import csv
 import io
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from . import oee as oee_calc
 from .compare import machine_buckets
+from .param_names import param_label
 from .tags import alarm_label
 
 KINDS = {
@@ -115,9 +117,9 @@ def build(kind: str, storage, store, machine, start: float, end: float, pieces_p
                             "Duração (min)", "Entrega"], rows)
 
     if kind == "parametros":
-        rows = [[_dt(c["ts"]), c["tag"], _num(c["old"]), _num(c["new"])]
+        rows = [[_dt(c["ts"]), param_label(c["tag"]), _num(c["old"]), _num(c["new"]), c["tag"]]
                 for c in sorted(storage.param_changes(start, limit=10000), key=lambda c: c["ts"])]
-        return Table(kind, ["Quando", "Parâmetro", "Antes", "Depois"], rows)
+        return Table(kind, ["Quando", "Parâmetro", "Antes", "Depois", "Nome no painel"], rows)
 
     if kind == "alarmes":
         evs = sorted(storage.alarm_events(start, limit=10000), key=lambda e: e["started"])
@@ -232,6 +234,9 @@ def to_xlsx(tables: list[Table]) -> bytes:
     return out.getvalue()
 
 
+CHEN_LOGO = Path(__file__).parent / "assets" / "logo-chenhsong.png"
+
+
 def _logo_flowable(logo: bytes | None, max_w: float, max_h: float):
     """O logo do cliente no tamanho certo (sem distorcer), ou None se faltar ou não abrir."""
     if not logo:
@@ -252,8 +257,8 @@ def _logo_flowable(logo: bytes | None, max_w: float, max_h: float):
 
 def to_pdf(machine_name: str, period: str, tables: list[Table], logo: bytes | None = None,
            accent: str | None = None, powered_by: bool = False) -> bytes:
-    """PDF do relatório. Com `logo` (o do cliente), ele vai no topo; `powered_by` põe
-    "powered by Chen Hsong" no rodapé; `accent` (#rrggbb) é a cor da linha sob o título."""
+    """PDF do relatório. Com `logo` (o do cliente), ele vai no topo; sem, vai a faixa da Chen
+    Hsong com o nome CH Pulse. `powered_by` põe "powered by Chen Hsong" no rodapé; `accent` (#rrggbb) é a cor da linha sob o título."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
@@ -273,14 +278,27 @@ def to_pdf(machine_name: str, period: str, tables: list[Table], logo: bytes | No
         canvas.setFont("Helvetica", 7.5)
         canvas.setFillColor(colors.HexColor("#6B7280"))
         canvas.drawString(12 * mm, 8 * mm, f"Página {d.page}")
-        if powered_by:
-            canvas.drawRightString(d.pagesize[0] - 12 * mm, 8 * mm, "powered by Chen Hsong")
+        canvas.drawRightString(d.pagesize[0] - 12 * mm, 8 * mm,
+                               "CH Pulse · powered by Chen Hsong" if powered_by else "CH Pulse · Chen Hsong")
         canvas.restoreState()
 
     story = []
     img = _logo_flowable(logo, 60 * mm, 18 * mm)
     if img is not None:
         story += [img, Spacer(1, 4 * mm)]
+    else:  # sem logo do cliente: faixa da Chen Hsong (o logo é branco, precisa do fundo escuro)
+        ours = _logo_flowable(CHEN_LOGO.read_bytes() if CHEN_LOGO.exists() else None, 62 * mm, 10 * mm)
+        white = {"fontName": "Helvetica-Bold", "fontSize": 14, "leading": 17, "textColor": colors.white}
+        name = Paragraph("CH Pulse", styles["BodyText"].clone("marca", alignment=2, **white))
+        chen = Paragraph("Chen Hsong", styles["BodyText"].clone("chen", **white))
+        band = RTable([[ours or chen, name]], colWidths=[doc.width / 2] * 2)
+        band.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#111111")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5 * mm), ("RIGHTPADDING", (0, 0), (-1, -1), 5 * mm),
+            ("TOPPADDING", (0, 0), (-1, -1), 3.5 * mm), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5 * mm),
+        ]))
+        story += [band, Spacer(1, 4 * mm)]
     story += [Paragraph(f"Relatório de produção — {esc(machine_name)}", styles["Title"]),
               Paragraph(esc(period), styles["BodyText"])]
     if accent:
