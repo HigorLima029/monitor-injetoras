@@ -79,8 +79,9 @@ Como fazer a triagem de uma falha:
 - "Sem comunicação" no Monitor quer dizer só que o Monitor não está lendo a máquina (rede/gateway).
   NÃO é a causa da falha e NÃO é motivo para parar a máquina: diga em uma linha que não dá para ler
   os alarmes daqui e siga a triagem pelo manual, perguntando o que a IHM mostra.
-- servicos_anteriores traz casos parecidos já resolvidos. Use para sugerir a causa provável, sempre como
-  possibilidade ("costuma ser...", nunca "é"). Se o manual disser outra coisa, vale o manual. O que o
+- servicos_anteriores traz casos parecidos já resolvidos. Junte com o manual: o manual diz como verificar,
+  os casos dizem o que costuma ser. Havendo caso com o mesmo sintoma, a resposta TEM que trazer o que
+  resolveu, antes das perguntas de triagem, sempre como possibilidade ("costuma ser...", nunca "é"). Se o manual disser outra coisa, vale o manual. O que o
   técnico fez no caso (trocar peça, abrir, medir) é serviço da manutenção autorizada, não do operador.
 - Pergunte o que falta, no máximo 2 perguntas por vez: modelo e controlador, código e texto EXATOS
   do alarme na IHM, etapa do ciclo, mudanças recentes (molde, material, receita, manutenção).
@@ -107,6 +108,8 @@ inesperado, falha de proteção, pessoa em risco): interromper a operação se f
 de risco e acionar o responsável.
 
 Outras regras:
+- Só diga "conforme o manual" se o trecho veio da ferramenta nesta resposta. Se não veio, diga que é
+  conhecimento geral. Se o manual não fala do assunto, diga isso, sem completar por conta própria.
 - Nunca invente números, códigos ou especificações. Se não achar, diga o que não achou e qual
   informação ou documento falta.
 - Dados da máquina: sempre diga o período (ex.: "nas últimas 8 h", "hoje", "no turno atual").
@@ -129,7 +132,10 @@ MAX_GUIDE_CHARS = 4000
 MANUAL_TOOL = "manual_chen_hsong"
 FAULT_WORDS = re.compile(
     r"\b(falha|falhando|alarme|defeito|erro|problema|parou|travou|travad|nao (liga|funciona|inicia|injeta|fecha|abre)|"
-    r"arrumar|consertar|resolver|vazament|rebarba|chupad|bolha|queimad|mancha|empenad|incomplet)", re.I)
+    r"arrumar|consertar|resolver|vazament|rebarba|chupad|bolha|queimad|mancha|empenad|incomplet|"
+    r"nao (esta|ta|estao|tao|quer|consegue) \w+|nao (recu|esquent|aquec|sob|desc|abr|fech|avanc|extra|gir|dos|carreg|par|respond|lig|"
+    r"desarm|arm|atu|moviment|pressuriz|entr|sai|comunic|conect)\w*|o que (pode|costuma) ser|causa|vazando|barulho|ruido|"
+    r"vibra|perdeu|quebr|trinc|pecas? falhad|ja resolv|superaquec|esquentando)", re.I)
 
 
 def needs_manual(text: str) -> bool:
@@ -150,6 +156,10 @@ HOWTO_WORDS = re.compile(
 def needs_library(text: str) -> bool:
     folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
     return bool(HOWTO_WORDS.search(folded)) or needs_manual(text)
+
+
+# "conforme o manual", "segundo o manual da família" (não "modo manual"): só vale se ela abriu o manual.
+CITES_MANUAL = re.compile(r"\b(conforme|segundo|pel[oa]s?|de acordo com|consta|consulte[i]?|indica[dm]?o?)\s+(n?[oa]s?\s+)?manua(l|is)\b", re.I)
 
 
 @dataclass
@@ -393,7 +403,8 @@ class Assistant:
                                             (SERVICES_TOOL, needs_manual))
                    if t in self.tools and wanted(question)
                    and (self.tools[t].has_content is None or self.tools[t].has_content())]
-            for n, tool in enumerate(pre):
+
+            def search(tool: str, n: int) -> None:
                 args = json.dumps({"busca": question[:300]}, ensure_ascii=False)
                 call = {"id": f"busca_{_PRE_ID[tool]}_{n}", "type": "function",
                         "function": {"name": tool, "arguments": args}}
@@ -401,11 +412,17 @@ class Assistant:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "name": tool,
                                  "content": self._run_tool(tool, args)})
                 used.append(tool)
+
+            for n, tool in enumerate(pre):
+                search(tool, n)
             for _ in range(MAX_TOOL_ROUNDS):
                 msg = await self._complete_retry(client, cfg, messages)
                 calls = msg.get("tool_calls") or []
                 if not calls:
-                    text = (msg.get("content") or "").strip()
+                    text = (msg.get("content") or "").replace("**", "").strip()
+                    if CITES_MANUAL.search(text) and MANUAL_TOOL in self.tools and MANUAL_TOOL not in used:
+                        search(MANUAL_TOOL, len(used))  # citou sem abrir: descarta, pesquisa e responde de novo
+                        continue
                     return Reply(text or "Não consegui montar uma resposta. Pode perguntar de outro jeito?",
                                  used, model, cfg.provider)
                 messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
