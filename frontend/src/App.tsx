@@ -1,11 +1,11 @@
 import {
   AlertTriangle, ArrowLeft, Building2, ClipboardList, Eye, EyeOff, Factory, LayoutDashboard, ListTree, LogOut,
-  Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown, Sparkles, BookOpen, Wrench, BarChart3, Tv } from 'lucide-react'
+  KeySquare, Monitor, MonitorPlay, Moon, Package, Server, Sun, SunMoon, Thermometer, UserCog, Users, Boxes, ClipboardCheck, PauseCircle, SlidersHorizontal, FileDown, Sparkles, BookOpen, Wrench, BarChart3, Tv } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Info } from './api'
 import { machineUrl, usePoll, useLive } from './api'
 import { isStaff, ROLE_LABEL, useMe, type Me } from './auth'
-import { AuditPage, ClientsPage, MyAccountPage, UsersPage } from './AdminPages'
+import { ApiKeysPage, AuditPage, ClientsPage, MyAccountPage, UsersPage } from './AdminPages'
 import { LoginPage } from './LoginPage'
 import { MachinesPage } from './MachinesPage'
 import { StateBadge } from './components/widgets'
@@ -51,6 +51,7 @@ const ADMIN_PAGES: { id: AdminPageId; label: string; icon: ReactNode }[] = [
   { id: 'clientes', label: 'Clientes', icon: <Building2 size={18} /> },
   { id: 'usuarios', label: 'Usuários', icon: <Users size={18} /> },
   { id: 'registros', label: 'Registros', icon: <ClipboardList size={18} /> },
+  { id: 'api', label: 'API', icon: <KeySquare size={18} /> },
 ]
 
 const THEME_NEXT: Record<ThemeChoice, ThemeChoice> = { auto: 'light', light: 'dark', dark: 'auto' }
@@ -234,6 +235,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         {me.role === 'mae' && route.kind === 'clientes' && <ClientsPage />}
         {me.role === 'mae' && route.kind === 'usuarios' && <UsersPage me={me} />}
         {me.role === 'mae' && route.kind === 'registros' && <AuditPage />}
+        {me.role === 'mae' && route.kind === 'api' && <ApiKeysPage />}
 
         {route.kind === 'm' && notFound && (
           <div className="stack">

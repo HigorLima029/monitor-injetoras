@@ -1,8 +1,8 @@
-import { AlertTriangle, Check, KeyRound, Palette, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
+import { AlertTriangle, Check, Copy, ExternalLink, KeyRound, Palette, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  ApiError, changeMyPassword, deleteClientLogo, resetPassword, saveBrand, saveClient, saveUser, uploadClientLogo, usePoll,
-  type AuditRow, type ClientRow, type MachineList, type ModuleDef, type UserRow,
+  ApiError, changeMyPassword, createApiKey, listApiKeys, revokeApiKey, deleteClientLogo, resetPassword, saveBrand, saveClient, saveUser, uploadClientLogo, usePoll,
+  type ApiKeyRow, type ApiKeysList, type AuditRow, type ClientRow, type MachineList, type ModuleDef, type UserRow,
 } from './api'
 import { ROLE_LABEL, type Me, type Role } from './auth'
 import { NotifyPanel } from './NotifyPanel'
@@ -598,6 +598,171 @@ export function MyAccountPage({ me }: { me: Me }) {
       </form>
       <NotifyPanel />
       {me.role === 'mae' && <p className="muted small">O 2º fator da conta mãe é trocado pelo comando do servidor (<code>resetar-2fa</code>).</p>}
+    </div>
+  )
+}
+
+
+// ---- API pública: chaves (só conta mãe) -------------------------------------------
+const VALIDADE: Record<string, string> = { '30': '30 dias', '90': '90 dias', '365': '1 ano', null: 'Sem prazo' }
+
+function keyStatus(k: ApiKeyRow): { label: string; cls: string } {
+  if (k.revoked_at) return { label: 'Revogada', cls: 'muted' }
+  if (k.expires && k.expires * 1000 < Date.now()) return { label: 'Vencida', cls: 'muted' }
+  return { label: 'Ativa', cls: '' }
+}
+
+export function ApiKeysPage() {
+  const keys = usePoll<ApiKeysList>('/api/api-keys', 30000)
+  const clients = usePoll<ClientRow[]>('/api/clients', 60000)
+  const machines = usePoll<MachineList>('/api/machines', 60000)
+  const [list, setList] = useState<ApiKeysList | null>(null)
+  const [name, setName] = useState('')
+  const [clientId, setClientId] = useState<number | ''>('')
+  const [allMachines, setAllMachines] = useState(true)
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const [mods, setMods] = useState<Set<string>>(new Set())
+  const [expires, setExpires] = useState<string>('365')
+  const [errors, setErrors] = useState<string[]>([])
+  const [created, setCreated] = useState<{ key: string; name: string; client: string } | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const data = list ?? keys.data
+  const client = clients.data?.find((c) => c.id === clientId)
+  const clientMachines = (machines.data?.machines ?? []).filter((m) => m.client_id === clientId)
+  const clientApiModules = (data?.modules ?? []).filter((m) => client?.modules.includes(m))
+
+  const reload = async () => setList(await listApiKeys())
+  const pickClient = (id: number | '') => { setClientId(id); setPicked(new Set()); setMods(new Set()); setAllMachines(true) }
+  const toggle = <T,>(set: Set<T>, v: T) => { const s = new Set(set); if (s.has(v)) s.delete(v); else s.add(v); return s }
+
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault()
+    const problems: string[] = []
+    if (!name.trim()) problems.push('Dê um nome para a chave (ex.: "ERP do cliente").')
+    if (clientId === '') problems.push('Escolha o cliente.')
+    if (!allMachines && picked.size === 0) problems.push('Escolha ao menos uma máquina, ou "todas as do cliente".')
+    setErrors(problems)
+    if (problems.length || clientId === '') return
+    setBusy(true)
+    try {
+      const r = await createApiKey({ name: name.trim(), client_id: clientId, machines: allMachines ? 'all' : [...picked],
+        modules: [...mods], expires_days: expires === 'null' ? null : Number(expires) })
+      setCreated({ key: r.key, name: r.name, client: r.client_name }); setCopied(false)
+      setName(''); pickClient('')
+      await reload()
+    } catch (e) { setErrors(messages(e)) } finally { setBusy(false) }
+  }
+
+  const revoke = async (k: ApiKeyRow) => {
+    if (!window.confirm(`Revogar a chave "${k.name}" de ${k.client_name}? O sistema que usa essa chave para de funcionar na hora, e não dá para desfazer.`)) return
+    try { await revokeApiKey(k.id); await reload() } catch (e) { setErrors(messages(e)) }
+  }
+
+  const copy = async () => {
+    if (!created) return
+    try { await navigator.clipboard.writeText(created.key); setCopied(true) } catch { setCopied(false) }
+  }
+
+  return (
+    <div className="stack">
+      <PageHead title="API" sub="Chaves para sistemas de clientes lerem os dados do CH Pulse. Só leitura; cada chave vê só as máquinas do cliente dela."
+        action={<a className="btn" href="/api/v1/docs" target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden="true" />Documentação da API</a>} />
+      <Errors list={errors} />
+      {created && (
+        <div className="banner info" role="status">
+          <KeyRound size={18} aria-hidden="true" />
+          <div className="api-key-once">
+            <p><b>Chave "{created.name}" gerada para {created.client}.</b> Copie agora: ela não aparece de novo. Entregue ao cliente por um canal seguro (não por e-mail aberto nem grupo).</p>
+            <code className="api-key-code">{created.key}</code>
+            <div className="form-actions">
+              <button type="button" className="btn" onClick={copy}><Copy size={14} aria-hidden="true" />{copied ? 'Copiada' : 'Copiar'}</button>
+              <button type="button" className="btn" onClick={() => setCreated(null)}>Já copiei, esconder</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <form className="panel inline-form" onSubmit={submit} noValidate aria-label="Gerar chave de API">
+        <h3 style={{ margin: 0 }}>Gerar chave de API</h3>
+        <label className="field">Nome da chave
+          <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder='Ex.: "ERP da Plásticos ABC"' />
+        </label>
+        <label className="field">Cliente
+          <select value={clientId} onChange={(e) => pickClient(e.target.value ? Number(e.target.value) : '')}>
+            <option value="">Escolha o cliente…</option>
+            {(clients.data ?? []).filter((c) => c.active).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+        {client && (
+          <>
+            <fieldset className="field">
+              <legend>Máquinas</legend>
+              <div className="notify-row">
+                <label className="check"><input type="radio" name="apimaq" checked={allMachines} onChange={() => setAllMachines(true)} /> Todas as do cliente ({clientMachines.length})</label>
+                <label className="check"><input type="radio" name="apimaq" checked={!allMachines} onChange={() => setAllMachines(false)} /> Só estas:</label>
+              </div>
+              {!allMachines && (
+                <div className="check-grid">
+                  {clientMachines.map((m) => (
+                    <label key={m.id} className="check"><input type="checkbox" checked={picked.has(m.id)} onChange={() => setPicked(toggle(picked, m.id))} /> {m.name}</label>
+                  ))}
+                </div>
+              )}
+              <span className="field-hint">Máquina que entrar no cliente depois só aparece em chaves com "todas".</span>
+            </fieldset>
+            <fieldset className="field">
+              <legend>O que a chave pode ler</legend>
+              <span className="field-hint">Sempre: lista de máquinas, dados ao vivo, produção e alarmes. Além disso, só módulos que o cliente tem:</span>
+              {clientApiModules.length === 0 ? <span className="muted small">O cliente não tem Paradas, OEE nem Ordens liberados.</span> : (
+                <div className="notify-row">
+                  {clientApiModules.map((m) => (
+                    <label key={m} className="check"><input type="checkbox" checked={mods.has(m)} onChange={() => setMods(toggle(mods, m))} /> {data?.module_labels[m] ?? m}</label>
+                  ))}
+                </div>
+              )}
+            </fieldset>
+            <label className="field">Validade
+              <select value={expires} onChange={(e) => setExpires(e.target.value)}>
+                {(data?.expires_choices ?? [30, 90, 365, null]).map((d) => <option key={String(d)} value={String(d)}>{VALIDADE[String(d)]}</option>)}
+              </select>
+            </label>
+          </>
+        )}
+        <div className="form-actions">
+          <button type="submit" className="btn primary" disabled={busy}><KeyRound size={16} aria-hidden="true" />{busy ? 'Gerando…' : 'Gerar chave'}</button>
+        </div>
+      </form>
+
+      <section className="panel">
+        <h3 style={{ marginTop: 0 }}>Chaves</h3>
+        {!data ? <p className="muted small">Carregando…</p> : data.keys.length === 0 ? <p className="muted small">Nenhuma chave gerada ainda.</p> : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Nome</th><th>Cliente</th><th>Chave</th><th>Máquinas</th><th>Módulos</th><th>Validade</th><th>Último uso</th><th>Situação</th><th /></tr></thead>
+              <tbody>
+                {data.keys.map((k) => {
+                  const st = keyStatus(k)
+                  return (
+                    <tr key={k.id} className={st.cls}>
+                      <td>{k.name}<div className="muted small">por {k.created_by} em {dateTime(k.created)}</div></td>
+                      <td>{k.client_name}</td>
+                      <td><code>{k.prefix}…</code></td>
+                      <td>{k.machines === 'all' ? 'Todas' : `${k.machines.length} escolhida(s)`}</td>
+                      <td>{k.module_labels.length ? k.module_labels.join(', ') : 'Só o básico'}</td>
+                      <td>{k.expires ? new Date(k.expires * 1000).toLocaleDateString('pt-BR') : 'Sem prazo'}</td>
+                      <td>{k.last_used ? dateTime(k.last_used) : 'Nunca'}</td>
+                      <td>{st.label}</td>
+                      <td>{st.label === 'Ativa' && <button type="button" className="btn" onClick={() => revoke(k)} aria-label={`Revogar a chave ${k.name}`}><Trash2 size={14} aria-hidden="true" />Revogar</button>}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   )
 }

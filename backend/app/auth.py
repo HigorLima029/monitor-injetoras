@@ -365,7 +365,8 @@ class AuthMiddleware:
             await JSONResponse({"detail": ORIGEM_PROIBIDA}, status_code=403)(scope, receive, send)
             return
         path = scope["path"]
-        if path.startswith("/api/") and path not in PUBLIC_API:
+        # /api/v1 = API pública: não usa sessão; cada rota exige a chave de API (app/api_v1.py)
+        if path.startswith("/api/") and path not in PUBLIC_API and not path.startswith("/api/v1/"):
             token = request.cookies.get(COOKIE, "")
             u = _accounts(scope["app"]).session_user(token) if token else None
             if u is None:
