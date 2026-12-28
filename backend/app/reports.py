@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timedelta
 
 from . import oee as oee_calc
+from .compare import machine_buckets
 from .tags import alarm_label
 
 KINDS = {
@@ -150,8 +151,8 @@ def dashboard(storage, store, machine, start: float, end: float, pieces_per_buck
     hourly = end - start <= 48 * 3600
     size = 3600 if hourly else 86400
     fmt = "%H:%M" if hourly else "%d/%m"
-    buckets = [[b, v] for b, v in pieces_per_bucket(storage, start, size) if b + size > start]
-    per_bucket = [{"t": b, "label": datetime.fromtimestamp(max(b, start)).strftime(fmt), "pieces": int(v)}
+    buckets = machine_buckets(storage, store, machine.id, start, end, size)  # mesma conta do Comparar
+    per_bucket = [{"t": b, "label": datetime.fromtimestamp(b).strftime(fmt), "pieces": round(v)}
                   for b, v in buckets]
     bad = sum(v for _, v in storage.increments("BadProduction", start, size))
     stops = storage.stops(start)

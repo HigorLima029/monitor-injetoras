@@ -112,3 +112,45 @@ def test_senhora_chen_linha_resume_minimo_maximo_e_media(gx):
     s = out["series"][0]
     assert s["media"] == pytest.approx(220, abs=3) and s["minimo"] <= s["media"] <= s["maximo"] and s["unidade"] == "°C"
     assert panels[0]["variaveis"] == ["TempNozzleNow"]
+
+
+@pytest.fixture
+def cedo(gx, monkeypatch):
+    """Histórico controlado, terminando "agora" às 11:45 locais: 1 peça por minuto só entre 22:00 e
+    23:00 de cada dia (no UTC isso já é o dia seguinte) nos últimos 14 dias."""
+    from datetime import datetime, timedelta
+    from app.storage import Storage
+    now = datetime.now().replace(hour=11, minute=45, second=0, microsecond=0)
+    st = Storage(":memory:")
+    n = 1000.0
+    for dias in range(14, 0, -1):
+        ini = (now - timedelta(days=dias)).replace(hour=22, minute=0)
+        for i in range(61):
+            n += 1 if i else 0
+            st.add_samples((ini + timedelta(minutes=i)).timestamp(), {"ProductionCount": n, "BadProduction": n / 60})
+    return SimpleNamespace(st=st, now=now, store=gx.main._fleet().store, mid=gx.mid)
+
+
+def test_por_dia_usa_o_dia_daqui_e_semana_x_semana_fecha(cedo):
+    from datetime import datetime
+    from app import charts
+    pecas = [v for v in charts.catalog([]) if v.key == "pecas"]
+    d = charts.build(cedo.st, cedo.store, cedo.mid, pecas, 168, True, now=cedo.now.timestamp())
+    atual, antes = d["series"]
+    for s in (atual, antes):
+        assert sum(v for _, v in s["points"]) == 7 * 60  # nada passa de uma semana para a outra
+        assert all(datetime.fromtimestamp(t).hour == 0 for t, _ in s["points"])
+    ontem = cedo.now.replace(hour=0, minute=0).timestamp() - 86400
+    assert dict(map(tuple, atual["points"]))[ontem] == 60
+    assert {t for t, _ in antes["points"]} <= {t for t, _ in atual["points"]}
+
+
+def test_dashboard_de_7_dias_usa_o_dia_daqui(cedo):
+    from datetime import timedelta
+    from app import reports
+    m = cedo.store.get(cedo.mid)
+    end = cedo.now.timestamp()
+    d = reports.dashboard(cedo.st, cedo.store, m, end - 7 * 86400, end, lambda *a, **k: [])
+    esperado = [(cedo.now - timedelta(days=i)).strftime("%d/%m") for i in range(7, 0, -1)]
+    assert [b["label"] for b in d["per_bucket"] if b["pieces"]] == esperado
+    assert d["kpis"]["pieces"] == 7 * 60

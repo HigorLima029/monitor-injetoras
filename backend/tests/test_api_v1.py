@@ -151,3 +151,13 @@ def test_toda_rota_v1_exige_a_chave():
 
 def test_sessao_do_navegador_nao_abre_a_v1(v1):
     assert v1.mae.get("/api/v1/machines").status_code == 401  # só chave, nunca cookie
+
+
+def test_mensagem_ajuda_quem_errou_o_cabecalho(v1, raw):
+    """Sem "Bearer" (ou sem cabeçalho) diz como mandar; chave que não vale continua genérica."""
+    k = _key(v1)["key"]
+    for h in ({}, {"Authorization": k}, {"Autorization": f"Bearer {k}"}):
+        r = raw.get("/api/v1/machines", headers=h)
+        assert r.status_code == 401 and "Authorization: Bearer chp_" in r.json()["detail"]
+    r = raw.get("/api/v1/machines", headers={"Authorization": "Bearer chp_inventada"})
+    assert r.status_code == 401 and r.json()["detail"] == "Chave inválida, revogada ou vencida."

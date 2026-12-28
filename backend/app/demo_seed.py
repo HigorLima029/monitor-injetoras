@@ -11,7 +11,9 @@ Depois rode o monitor com SIMULATE=1 para continuar o fluxo ao vivo.
 """
 from __future__ import annotations
 
+import json
 import math
+import os
 import random
 import secrets
 import sys
@@ -22,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import settings
-from .security import new_totp_secret, otpauth_uri
+from .security import new_totp_secret, otpauth_uri, totp_code
 from .storage import Storage
 from .tags import alarm_label
 
@@ -257,20 +259,44 @@ def seed_fleet(store, machines_dir: str, first_id: int | None = None, days: floa
     return ids
 
 
-def seed_demo_account(store: AccountStore) -> tuple[str, str] | None:
+def _saved_access(path: Path) -> tuple[str, str] | None:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        password, secret = d["senha"], d["segredo"]
+        totp_code(secret, 0)  # segredo estragado: gera outro acesso
+        return (password, secret) if len(password) >= 12 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_access(path: Path, password: str, secret: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # só o dono lê
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"senha": password, "segredo": secret}, f)
+
+
+def seed_demo_account(store: AccountStore, access_file: Path | None = None) -> tuple[str, str] | None:
     """Conta mãe "demo" com senha e 2º fator aleatórios (só no modo demo, banco próprio).
+
+    Com `access_file`, o acesso fica guardado nele e é o mesmo nas próximas subidas (a demo
+    recria o banco toda vez); para trocar, basta apagar o arquivo.
 
     Devolve (senha, segredo) para o terminal mostrar; None se já existe uma conta mãe."""
     if any(u.role == "mae" for u in store.list_users()):
         return None
-    password = secrets.token_urlsafe(12)  # ~16 caracteres
-    secret = new_totp_secret()
+    saved = _saved_access(access_file) if access_file else None
+    password, secret = saved or (secrets.token_urlsafe(12), new_totp_secret())  # senha: ~16 caracteres
+    if access_file and not saved:
+        _save_access(access_file, password, secret)
     store.add_user("demo", "Demonstração", "mae", password, totp_secret=secret)
     return password, secret
 
 
 def _print_demo_account(store: AccountStore) -> None:
-    got = seed_demo_account(store)
+    access = Path(settings.config_db_path).with_name("demo_acesso.json")
+    got = seed_demo_account(store, access)
     if got is None:
         return
     password, secret = got
@@ -279,6 +305,8 @@ def _print_demo_account(store: AccountStore) -> None:
     print(f"Senha:   {password}")
     print(f"2º fator: cadastre no app autenticador o segredo {secret}")
     print(f"          ou o endereço {otpauth_uri(secret, 'demo')}")
+    print("O acesso é o mesmo nas próximas vezes: no autenticador, cadastre uma vez só.")
+    print(f"Para trocar, apague {access}")
     print("======================================================\n")
 
 

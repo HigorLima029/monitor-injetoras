@@ -9,6 +9,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 
+from .compare import machine_buckets
 from .tags import KPI_META
 
 MAX_VARS = 4
@@ -105,7 +106,8 @@ def bucket_for(hours: float) -> int:
     return 600 if hours <= 3 else 3600 if hours <= 48 else 86400
 
 
-def build(storage, picked: list[Var], hours: float, compare: bool, pieces_per_bucket, now: float | None = None) -> dict:
+def build(storage, store, machine_id: int, picked: list[Var], hours: float, compare: bool,
+          now: float | None = None) -> dict:
     now = now or time.time()
     span = hours * 3600
     start = now - span
@@ -115,11 +117,11 @@ def build(storage, picked: list[Var], hours: float, compare: bool, pieces_per_bu
     series = []
     for v in picked:
         if kind == "bar":
-            pts = (pieces_per_bucket(storage, since, bucket) if v.key == "pecas"
-                   else storage.increments("BadProduction", since, bucket))
-            # o intervalo que começa antes do início entra no período em que termina
-            cur = [[b, val] for b, val in pts if b + bucket > start]
-            prev = [[b + span, val] for b, val in pts if b + bucket <= start]
+            # cada período é contado à parte: o intervalo cortado pelo início não vai inteiro para um só
+            def count(a, b):
+                return machine_buckets(storage, store, machine_id, a, b, bucket, bad=v.key == "refugo")
+            cur = count(start, now)
+            prev = [[b + span, val] for b, val in count(since, start)] if compare else []
         else:
             pts = storage.history([v.key], since, max_points=600 if compare else 300).get(v.key, [])
             cur = [[t, val] for t, val in pts if t >= start]

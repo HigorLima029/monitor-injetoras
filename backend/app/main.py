@@ -704,7 +704,7 @@ def _chart(user: User, m: Machine, names: list[str], hours: float, compare: bool
     c = _c(user, m.id)
     cat = charts.catalog(_zones(m, c), set(c.tags) or None)
     picked = charts.resolve(names, cat)  # ChartError se não der
-    out = charts.build(c.storage, picked, hours, compare, _pieces_per_bucket)
+    out = charts.build(c.storage, _fleet().store, m.id, picked, hours, compare)
     out["machine"] = m.name
     return out
 

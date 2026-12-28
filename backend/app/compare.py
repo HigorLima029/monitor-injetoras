@@ -131,7 +131,26 @@ def ranking_summary(data: dict) -> dict:
     }
 
 
-def _pieces_by_hour(storage, store, machine_id: int, start: float, end: float) -> dict[float, float]:
+def _count_by_step(storage, tag: str, segs, start: float, end: float, step: float) -> dict[float, float]:
+    """Quanto o contador subiu em cada intervalo de `step` s, só dentro de [start, end]. `segs` =
+    (início, fim, multiplicador). Intervalo cortado pelo começo ou fim conta só o pedaço de dentro."""
+    whole = {b: v for b, v in storage.increments(tag, start, step)}
+    out: dict[float, float] = {}
+    h = start // step * step
+    while h < end:
+        a, b = max(h, start), min(h + step, end)
+        parts = [(max(a, s0), min(b, s1), mult) for s0, s1, mult in segs if s0 < b and s1 > a]
+        if a == h and b == h + step and len(parts) == 1:
+            v = whole.get(h, 0.0) * parts[0][2]  # intervalo inteiro com um molde só: conta rápida
+        else:  # cortado (início/fim do período ou troca de molde): conta exata de cada pedaço
+            v = sum(oee_calc.increase(storage, tag, x, y) * mult for x, y, mult in parts)
+        if v:
+            out[h] = v
+        h += step
+    return out
+
+
+def _pieces_by_hour(storage, store, machine_id: int, start: float, end: float, step: float = 3600) -> dict[float, float]:
     """Peças por hora com a mesma conta do OEE (ciclos x cavidades do molde montado em cada
     trecho; sem molde, 1 por ciclo), para o gráfico bater com o total do Comparar."""
     segs = []  # (início, fim, cavidades) cobrindo [start, end]
@@ -147,20 +166,27 @@ def _pieces_by_hour(storage, store, machine_id: int, start: float, end: float) -
         if b > a:
             full.append((a, b, cav))
         t = max(t, b)
-    hourly = {b: v for b, v in storage.increments(oee_calc.COUNT_TAG, start, 3600)}
+    return _count_by_step(storage, oee_calc.COUNT_TAG, full, start, end, step)
+
+
+def machine_buckets(storage, store, machine_id: int, start: float, end: float, bucket: float,
+                    bad: bool = False) -> list[list[float]]:
+    """[início, peças] (ou peças ruins) de uma máquina, só o que caiu em [start, end). `bucket` de
+    1 dia = dia daqui, da meia-noite à meia-noite (não o dia UTC). Intervalo com leitura e sem
+    peças vem com 0; sem leitura nenhuma, não vem."""
+    daily = bucket >= 86400
+    step = 3600 if daily else bucket
+    tag = "BadProduction" if bad else oee_calc.COUNT_TAG
+    vals = (_count_by_step(storage, tag, [(start, end, 1)], start, end, step) if bad
+            else _pieces_by_hour(storage, store, machine_id, start, end, step))
+    read = {b for b, _ in storage.increments(tag, start, step) if b < end}
     out: dict[float, float] = {}
-    h = start // 3600 * 3600
-    while h < end:
-        a, b = max(h, start), min(h + 3600, end)
-        parts = [(max(a, s0), min(b, s1), cav) for s0, s1, cav in full if s0 < b and s1 > a]
-        if a == h and b == h + 3600 and len(parts) == 1:
-            v = hourly.get(h, 0.0) * parts[0][2]  # hora inteira com um molde só: conta rápida
-        else:  # hora cortada (início do período ou troca de molde): conta exata de cada pedaço
-            v = sum(oee_calc.increase(storage, oee_calc.COUNT_TAG, x, y) * cav for x, y, cav in parts)
-        if v:
-            out[h] = v
-        h += 3600
-    return out
+    for h in sorted(read | set(vals)):
+        k = h
+        if daily:
+            k = datetime.fromtimestamp(max(h, start)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        out[k] = out.get(k, 0) + vals.get(h, 0)
+    return [[k, v] for k, v in sorted(out.items())]
 
 
 def production_timeline(mgr, period: str, machines, now: float | None = None) -> dict:
