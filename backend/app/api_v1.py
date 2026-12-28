@@ -27,7 +27,8 @@ from .modules import LABEL
 RATE_PER_MIN = 120          # chamadas por minuto por chave
 API_MODULES = ("paradas", "oee", "ordens")  # o que a chave pode ganhar além do básico (máquinas, ao vivo, produção, alarmes)
 EXPIRES_CHOICES = (None, 30, 90, 365)        # dias; None = sem prazo
-SEM_CHAVE = "Chave de API ausente, inválida, revogada ou vencida."
+SEM_CABECALHO = "Envie a chave no cabeçalho, com a palavra Bearer: Authorization: Bearer chp_..."
+SEM_CHAVE = "Chave inválida, revogada ou vencida."
 _hits: dict[int, deque] = defaultdict(deque)
 
 v1 = APIRouter(prefix="/api/v1", tags=["CH Pulse API v1"])
@@ -51,6 +52,8 @@ def api_key(request: Request) -> dict:
     """Dependência das rotas v1: `Authorization: Bearer chp_...`. Também aplica o limite por minuto."""
     h = request.headers.get("authorization", "")
     token = h[7:].strip() if h.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(401, SEM_CABECALHO, headers={"WWW-Authenticate": "Bearer"})
     key = _acc(request).check_api_key(token)
     if key is None:
         raise HTTPException(401, SEM_CHAVE, headers={"WWW-Authenticate": "Bearer"})
