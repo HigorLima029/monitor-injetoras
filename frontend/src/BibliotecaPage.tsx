@@ -272,7 +272,7 @@ function Visualizador({ familia, id, inicio, familias, podeEditar, onClose, onCh
                 </button>
               )}
             </div>
-            {pend && <p className="muted small"><Loader2 size={13} className="spin" aria-hidden="true" /> {it.tipo === 'documento' ? 'A Senhora Chen está lendo o documento.' : 'A Senhora Chen está assistindo ao vídeo. Leva uns segundos por minuto de vídeo.'}</p>}
+            {pend && <p className="muted small"><Loader2 size={13} className="spin" aria-hidden="true" /> A Senhora Chen está assistindo ao vídeo. Leva uns segundos por minuto de vídeo.</p>}
             {it.status === 'sem_transcricao' && podeEditar && (
               <div className="lib-sem">
                 <p className="small">{it.erro || 'Não consegui transcrever este vídeo.'}</p>
