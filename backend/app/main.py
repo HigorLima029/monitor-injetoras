@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import admin_api, auth, authz, branding, notify_api
+from . import admin_api, api_v1, auth, authz, branding, notify_api
 from . import oee as oee_calc
 from . import charts, reports
 from . import compare as compare_calc
@@ -123,6 +123,8 @@ app.add_middleware(auth.AuthMiddleware)
 app.include_router(auth.router)
 app.include_router(admin_api.router)
 app.include_router(notify_api.router)
+app.include_router(api_v1.v1)
+app.include_router(api_v1.admin)
 
 
 def _fleet() -> Fleet:

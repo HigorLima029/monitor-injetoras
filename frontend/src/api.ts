@@ -633,6 +633,16 @@ export const getMyNotifications = () => getJson<NotifySettings>('/api/me/notific
 export const saveMyNotifications = (email: string, prefs: NotifyPrefs) =>
   send<NotifySettings>('PUT', '/api/me/notifications', { email, prefs })
 export const sendTestEmail = () => send<{ to: string }>('POST', '/api/me/notifications/test')
+export interface ApiKeyRow {
+  id: number; client_id: number; client_name: string; name: string; prefix: string
+  machines: 'all' | number[]; modules: string[]; module_labels: string[]
+  created: number; created_by: string; expires: number | null; revoked_at: number | null; last_used: number | null
+}
+export interface ApiKeysList { keys: ApiKeyRow[]; modules: string[]; module_labels: Record<string, string>; expires_choices: (number | null)[] }
+export const listApiKeys = () => getJson<ApiKeysList>('/api/api-keys')
+export const createApiKey = (body: { name: string; client_id: number; machines: 'all' | number[]; modules: string[]; expires_days: number | null }) =>
+  send<ApiKeyRow & { key: string }>('POST', '/api/api-keys', body)
+export const revokeApiKey = (id: number) => send<void>('DELETE', `/api/api-keys/${id}`)
 export const changeMyPassword = (current: string, next: string) => send<void>('POST', '/api/me/password', { current, new: next })
 
 /* ---- tela ao vivo: autorização do cliente e controle ----------------------------- */

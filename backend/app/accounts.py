@@ -58,6 +58,20 @@ CREATE TABLE IF NOT EXISTS support_grants (
     expires REAL NOT NULL,
     ended_at REAL
 );
+CREATE TABLE IF NOT EXISTS api_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    machines TEXT NOT NULL DEFAULT '"all"',
+    modules TEXT NOT NULL DEFAULT '[]',
+    created REAL NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    expires REAL,
+    revoked_at REAL,
+    last_used REAL
+);
 CREATE TABLE IF NOT EXISTS notify_prefs (
     user_id INTEGER PRIMARY KEY,
     email TEXT NOT NULL DEFAULT '',
@@ -409,6 +423,68 @@ class AccountStore:
                 "UPDATE support_grants SET ended_at=? WHERE machine_id=? AND ended_at IS NULL AND expires>?",
                 (now, machine_id, now))
         return cur.rowcount > 0
+
+    # --- chaves da API pública (v1) ---
+    API_PREFIX = "chp_"
+
+    def create_api_key(self, *, client_id: int, name: str, machines, modules, created_by: str,
+                       expires: float | None, now: float | None = None) -> tuple[str, dict]:
+        """Cria a chave e devolve (chave em texto, uma vez só; linha). No banco fica só o hash."""
+        now = time.time() if now is None else now
+        key = self.API_PREFIX + new_token()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO api_keys(client_id, name, prefix, key_hash, machines, modules, created, created_by,"
+                " expires) VALUES (?,?,?,?,?,?,?,?,?)",
+                (client_id, name, key[:12], token_hash(key), json.dumps(machines), json.dumps(list(modules)),
+                 now, created_by, expires))
+        return key, self.get_api_key(cur.lastrowid)
+
+    @staticmethod
+    def _api_row(r) -> dict:
+        return {"id": r[0], "client_id": r[1], "name": r[2], "prefix": r[3], "machines": json.loads(r[4]),
+                "modules": json.loads(r[5]), "created": r[6], "created_by": r[7], "expires": r[8],
+                "revoked_at": r[9], "last_used": r[10]}
+
+    _API_COLS = "id, client_id, name, prefix, machines, modules, created, created_by, expires, revoked_at, last_used"
+
+    def get_api_key(self, id: int) -> dict | None:
+        with self._lock:
+            r = self._conn.execute(f"SELECT {self._API_COLS} FROM api_keys WHERE id=?", (id,)).fetchone()
+        return self._api_row(r) if r else None
+
+    def list_api_keys(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(f"SELECT {self._API_COLS} FROM api_keys ORDER BY id DESC").fetchall()
+        return [self._api_row(r) for r in rows]
+
+    def revoke_api_key(self, id: int, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        with self._lock, self._conn:
+            cur = self._conn.execute("UPDATE api_keys SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (now, id))
+        return cur.rowcount > 0
+
+    def check_api_key(self, key: str, now: float | None = None) -> dict | None:
+        """A chave, se existir, não estiver revogada nem vencida, e o cliente estiver ativo."""
+        now = time.time() if now is None else now
+        if not key or not key.startswith(self.API_PREFIX) or len(key) > 200:
+            return None
+        with self._lock:
+            r = self._conn.execute(f"SELECT {self._API_COLS} FROM api_keys WHERE key_hash=?",
+                                   (token_hash(key),)).fetchone()
+        if r is None:
+            return None
+        row = self._api_row(r)
+        if row["revoked_at"] is not None or (row["expires"] is not None and row["expires"] <= now):
+            return None
+        c = self.get_client(row["client_id"])
+        if c is None or not c.active:
+            return None
+        if row["last_used"] is None or now - row["last_used"] > 60:  # grava no máximo 1x por minuto
+            with self._lock, self._conn:
+                self._conn.execute("UPDATE api_keys SET last_used=? WHERE id=?", (now, row["id"]))
+            row["last_used"] = now
+        return row
 
     # --- notificações por e-mail ---
     def get_notify(self, user_id: int) -> tuple[str, dict]:
