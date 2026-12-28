@@ -222,3 +222,11 @@ def test_acha_o_mesmo_defeito_com_outra_forma_da_palavra(store):
                   from_api(_task(2, orientation="Visita", report="Pode ser feito o treinamento quando o cliente quiser, está tudo certo."))])
     kb = ServicesBase(store)
     assert [h["task_id"] for h in kb.search("a máquina não está recuando quando dosa, o que pode ser?")] == [1]
+
+
+def test_ela_e_orientada_a_contar_o_que_resolveu(chat):
+    ask, cliente, client_as = chat
+    _, equipe = ask(client_as("tecnico"))
+    assert "em casos parecidos, resolveu" in equipe and "junto com o manual" in equipe
+    _, sent = ask(cliente)
+    assert "costuma resolver" in sent and "em casos parecidos, resolveu" not in sent

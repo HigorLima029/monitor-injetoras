@@ -79,8 +79,9 @@ Como fazer a triagem de uma falha:
 - "Sem comunicação" no Monitor quer dizer só que o Monitor não está lendo a máquina (rede/gateway).
   NÃO é a causa da falha e NÃO é motivo para parar a máquina: diga em uma linha que não dá para ler
   os alarmes daqui e siga a triagem pelo manual, perguntando o que a IHM mostra.
-- servicos_anteriores traz casos parecidos já resolvidos. Use para sugerir a causa provável, sempre como
-  possibilidade ("costuma ser...", nunca "é"). Se o manual disser outra coisa, vale o manual. O que o
+- servicos_anteriores traz casos parecidos já resolvidos. Junte com o manual: o manual diz como verificar,
+  os casos dizem o que costuma ser. Havendo caso com o mesmo sintoma, a resposta TEM que trazer o que
+  resolveu, antes das perguntas de triagem, sempre como possibilidade ("costuma ser...", nunca "é"). Se o manual disser outra coisa, vale o manual. O que o
   técnico fez no caso (trocar peça, abrir, medir) é serviço da manutenção autorizada, não do operador.
 - Pergunte o que falta, no máximo 2 perguntas por vez: modelo e controlador, código e texto EXATOS
   do alarme na IHM, etapa do ciclo, mudanças recentes (molde, material, receita, manutenção).
