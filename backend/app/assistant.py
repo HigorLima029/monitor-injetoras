@@ -79,6 +79,9 @@ Como fazer a triagem de uma falha:
 - "Sem comunicação" no Monitor quer dizer só que o Monitor não está lendo a máquina (rede/gateway).
   NÃO é a causa da falha e NÃO é motivo para parar a máquina: diga em uma linha que não dá para ler
   os alarmes daqui e siga a triagem pelo manual, perguntando o que a IHM mostra.
+- servicos_anteriores traz casos parecidos já resolvidos. Use para sugerir a causa provável, sempre como
+  possibilidade ("costuma ser...", nunca "é"). Se o manual disser outra coisa, vale o manual. O que o
+  técnico fez no caso (trocar peça, abrir, medir) é serviço da manutenção autorizada, não do operador.
 - Pergunte o que falta, no máximo 2 perguntas por vez: modelo e controlador, código e texto EXATOS
   do alarme na IHM, etapa do ciclo, mudanças recentes (molde, material, receita, manutenção).
 - Diga o que o manual indica para esse sintoma: o que coletar e quais alarmes da tabela combinam com
@@ -136,6 +139,9 @@ def needs_manual(text: str) -> bool:
 
 # Pergunta de "como faço": o Monitor também busca nos manuais e vídeos do painel antes do modelo.
 LIBRARY_TOOL = "manuais_e_videos"
+# Serviços já feitos (Auvo): junto com o manual, em pergunta de falha.
+SERVICES_TOOL = "servicos_anteriores"
+_PRE_ID = {MANUAL_TOOL: "manual", LIBRARY_TOOL: "biblioteca", SERVICES_TOOL: "servicos"}
 HOWTO_WORDS = re.compile(
     r"\b(como|onde|ajust|configur|regul|program|calibr|treinament|video|tutorial|passo a passo|ensina|explica|"
     r"o que (e|significa)|para que serve)", re.I)
@@ -383,12 +389,13 @@ class Assistant:
             # O próprio Monitor faz a 1a busca (manual / manuais e vídeos do painel) e entrega pronta,
             # como se o modelo tivesse pedido. Forçar por tool_choice falhava no Groq.
             question = convo[-1]["content"]
-            pre = [t for t, wanted in ((MANUAL_TOOL, needs_manual), (LIBRARY_TOOL, needs_library))
+            pre = [t for t, wanted in ((MANUAL_TOOL, needs_manual), (LIBRARY_TOOL, needs_library),
+                                            (SERVICES_TOOL, needs_manual))
                    if t in self.tools and wanted(question)
                    and (self.tools[t].has_content is None or self.tools[t].has_content())]
             for n, tool in enumerate(pre):
                 args = json.dumps({"busca": question[:300]}, ensure_ascii=False)
-                call = {"id": f"busca_{'manual' if tool == MANUAL_TOOL else 'biblioteca'}_{n}", "type": "function",
+                call = {"id": f"busca_{_PRE_ID[tool]}_{n}", "type": "function",
                         "function": {"name": tool, "arguments": args}}
                 messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
                 messages.append({"role": "tool", "tool_call_id": call["id"], "name": tool,

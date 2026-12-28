@@ -852,6 +852,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
 .lib-foot .spacer { flex: 1; }
 .lib-edicao { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); align-items: end;
   padding: 12px; margin-bottom: 12px; border: 1px solid var(--rule); border-radius: var(--radius-sm); }
+.chen-servicos summary { cursor: pointer; color: var(--ink-2, inherit); }
+.chen-servicos ul { margin: 6px 0 0; padding-left: 18px; }
 .chen-fontes { display: flex; flex-wrap: wrap; gap: 6px; }
 .chen-fontes .chip-btn { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 @media (max-width: 900px) { .lib-player { grid-template-columns: minmax(0, 1fr); } .lib-segs { max-height: 40vh; } }
