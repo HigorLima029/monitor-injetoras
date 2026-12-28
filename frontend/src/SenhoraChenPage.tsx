@@ -261,10 +261,8 @@ export function SenhoraChenPage({ machineName, machineId, userId }: { machineNam
       )}
       {status?.configured && (
         <p className="muted small chen-foot">
-          IA: {status.provider} · {status.model}
-          {status.providers && status.providers.length > 1 && <> (reserva: {status.providers.slice(1).join(', ')})</>}.
-          {status.knowledge && status.knowledge.length > 0 && <> Manuais: {status.knowledge.length} documentos.</>}
-          {' '}Respostas podem errar; confira os números nas telas do Monitor.
+          {status.knowledge && status.knowledge.length > 0 && <>Consulta {status.knowledge.length} manuais e catálogos. </>}
+          Respostas podem errar; confira os números nas telas do CH Pulse.
         </p>
       )}
     </section>
