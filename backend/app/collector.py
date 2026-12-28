@@ -28,7 +28,8 @@ class Collector:
                  full_poll_seconds: float = 60, retention_days: int = 7, read_timeout: float = 20,
                  cavities: Callable[[], int] | None = None,
                  stop_min_seconds: Callable[[], float] | None = None,
-                 on_pieces: Callable[[float], None] | None = None):
+                 on_pieces: Callable[[float], None] | None = None,
+                 on_alarms: Callable[[set[str], float], None] | None = None):
         self.source = source
         self.storage = storage
         self.poll_seconds = poll_seconds
@@ -50,6 +51,7 @@ class Collector:
         self.cavities = cavities or (lambda: 1)
         self.piece_count: float = storage.last_value(PIECE_TAG) or 0.0
         self.on_pieces = on_pieces  # peças novas -> ordem de produção em andamento
+        self.on_alarms = on_alarms  # alarmes que acabaram de ligar -> aviso por e-mail
         self.reads = 0
         # paradas: começam quando o contador fica parado mais que o tempo mínimo da máquina
         self.stops = StopTracker(storage, stop_min_seconds or (lambda: 120))
@@ -205,11 +207,17 @@ class Collector:
 
         active = {t for t in values if t.startswith(ALARM_PREFIX) and (to_number(values[t]) or 0) != 0}
         checked = {t for t in values if t.startswith(ALARM_PREFIX)}
-        for tag in active - self.active_alarms:
+        new = active - self.active_alarms
+        for tag in new:
             self.storage.open_alarm(tag, now)
         for tag in (self.active_alarms & checked) - active:
             self.storage.close_alarm(tag, now)
         self.active_alarms = (self.active_alarms - checked) | active
+        if new and self.on_alarms:
+            try:
+                self.on_alarms(new, now)
+            except Exception:  # aviso nunca derruba a leitura
+                log.exception("não deu para avisar o alarme")
 
         cycled = prev_count is not None and count is not None and count > prev_count
         off = to_number(self.values.get("DeviceOnOff"))
@@ -230,8 +238,23 @@ class Collector:
         limit = max(30.0, 4 * self.poll_seconds, self.read_timeout + self.poll_seconds + 5)
         return self.last_ok is not None and time.time() - self.last_ok > limit
 
+    @property
+    def online(self) -> bool:
+        return self.connected and not self.stale
+
+    @property
+    def current_alarms(self) -> set[str]:
+        """Alarmes ligados agora. Sem comunicação não dá para saber: vazio (`active_alarms` guarda os
+        da última leitura, para não virarem alarme novo quando a máquina voltar)."""
+        return self.active_alarms if self.online else set()
+
+    @property
+    def last_seen(self) -> float | None:
+        """Última leitura da máquina, mesmo que tenha sido antes de o servidor reiniciar."""
+        return self.last_ok or self.storage.last_sample_ts()
+
     def machine_state(self) -> str:
-        if not self.connected or self.stale:
+        if not self.online:
             return "offline"
         if self.active_alarms:
             return "alarme"
@@ -243,13 +266,13 @@ class Collector:
 
     def status(self) -> dict:
         return {
-            "connected": self.connected and not self.stale,
+            "connected": self.online,
             "state": self.machine_state(),
             "last_ok": self.last_ok,
             "last_error": self.last_error,
             "tag_count": len(self.tags),
             "reads": self.reads,
-            "active_alarms": sorted(self.active_alarms),
+            "active_alarms": sorted(self.current_alarms),
             "server_time": time.time(),
         }
 

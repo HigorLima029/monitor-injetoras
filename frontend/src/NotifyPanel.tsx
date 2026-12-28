@@ -71,6 +71,7 @@ export function NotifyPanel() {
       <fieldset className="field">
         <legend>Na hora</legend>
         <label className="check"><input type="checkbox" checked={prefs.alarms} onChange={(e) => set({ alarms: e.target.checked })} /> Alarme novo numa máquina</label>
+        <p className="muted" style={{ margin: 0 }}>Alarmes de até 2 minutos vão no mesmo e-mail. O mesmo alarme não se repete antes de 1 hora.</p>
       </fieldset>
 
       <fieldset className="field">

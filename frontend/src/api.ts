@@ -222,9 +222,11 @@ export interface AlarmEvent {
   label: string
   started: number
   ended: number | null
+  last_seen: number | null // alarme aberto sem comunicação: hora da última leitura
 }
 
 export interface Alarms {
+  online: boolean
   active: { tag: string; label: string }[]
   monitored: number
   events: AlarmEvent[]

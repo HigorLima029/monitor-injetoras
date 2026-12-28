@@ -23,7 +23,7 @@ interface FactoryMachine {
   avg_cycle: number | null; mold: string | null; state: string | null; online: boolean | null
   image_v: number | null; order: FactoryOrder | null
 }
-interface FactoryAlarm { machine_id: number; machine_name: string; label: string; started: number; ended: number | null }
+interface FactoryAlarm { machine_id: number; machine_name: string; label: string; started: number; ended: number | null; last_seen: number | null }
 interface Factory {
   label: string; machines: FactoryMachine[]; alarms: FactoryAlarm[]
   totals: { pieces: number; bad: number; cycles: number; run_seconds: number; unplanned_stop_seconds: number
@@ -197,12 +197,12 @@ export function FactoryPanel() {
             <thead><tr><th>Máquina</th><th>Alarme</th><th>Início</th><th>Situação</th><th>Duração</th></tr></thead>
             <tbody>
               {data.alarms.map((e) => (
-                <tr key={`${e.machine_id}-${e.label}-${e.started}`} className={e.ended === null ? 'on' : ''}>
+                <tr key={`${e.machine_id}-${e.label}-${e.started}`} className={e.ended === null && e.last_seen === null ? 'on' : ''}>
                   <td>{e.machine_name}</td>
                   <td>{e.label}</td>
                   <td>{new Date(e.started * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td>
-                  <td>{e.ended === null ? 'Ativo' : 'Resolvido'}</td>
-                  <td>{duration((e.ended ?? now) - e.started)}</td>
+                  <td>{e.last_seen !== null ? 'Sem comunicação' : e.ended === null ? 'Ativo' : 'Resolvido'}</td>
+                  <td>{duration(Math.max(0, (e.ended ?? e.last_seen ?? now) - e.started))}</td>
                 </tr>
               ))}
             </tbody>

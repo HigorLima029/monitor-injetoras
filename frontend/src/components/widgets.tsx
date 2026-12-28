@@ -101,7 +101,10 @@ export function Barrel({ zones, live }: { zones: Zone[]; live: Live | null }) {
   )
 }
 
-export function AlarmList({ items }: { items: { tag: string; label: string; when?: string }[] }) {
+export function AlarmList({ items, offline = false }: { items: { tag: string; label: string; when?: string }[]; offline?: boolean }) {
+  if (offline) {
+    return <p className="muted" style={{ margin: 0 }}>Máquina sem comunicação: não dá para saber os alarmes de agora.</p>
+  }
   if (!items.length) {
     return <div className="ok-line"><Check size={18} aria-hidden="true" /> Nenhum alarme ativo agora.</div>
   }

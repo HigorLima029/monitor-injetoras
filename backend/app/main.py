@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import admin_api, api_v1, auth, authz, branding, notify_api
+from . import admin_api, api_v1, auth, authz, branding, mailer, notify_api
 from . import oee as oee_calc
 from . import charts, reports
 from . import compare as compare_calc
@@ -41,6 +41,7 @@ from .orders import RUNNING, Order
 from .peripherals import DEFAULT_PORT as PERI_DEFAULT_PORT, KINDS as PERI_KINDS, SHINI, Peripheral
 from .manager import SUPPORT_ENDED, Fleet, MachineRuntime, ScreenLimit, ScreenUnavailable
 from .vnc_hub import WebSocketTransport
+from .notify_alarms import AlarmNotifier
 from .tags import ADS_ZONES, ALARM_PREFIX, BARREL_ZONES, KPI_META, PIECE_TAG, alarm_label
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,10 @@ async def lifespan(app: FastAPI):
         app.state.auvo = build_auvo()
     auvo_task = (asyncio.create_task(_auvo_loop(app.state.auvo))
                  if app.state.auvo and settings.auvo_sync_minutes > 0 else None)
+    notifier = AlarmNotifier(fleet, accounts,
+                             lambda msg: (getattr(app.state, "mail_send", None) or mailer.smtp_send)(msg))
+    fleet.on_alarms = notifier.on_alarms
+    notifier.start()
     await fleet.start()
     sweeper = asyncio.create_task(auth.sweeper(accounts, app.state.auth.sockets))
     try:
@@ -113,6 +118,7 @@ async def lifespan(app: FastAPI):
             auvo_task.cancel()
         sweeper.cancel()
         await asyncio.gather(sweeper, return_exceptions=True)
+        await notifier.stop()  # antes da frota: o texto diz se o alarme ainda está ligado
         await fleet.stop()
         if injected is None:  # quem injetou (testes) fecha o que é seu
             fleet.store.close()
@@ -936,7 +942,8 @@ def _tool_alarmes(horas: float = 24) -> dict:
     count: dict[str, int] = {}
     for e in r["events"]:
         count[e["label"]] = count.get(e["label"], 0) + 1
-    return {"periodo_h": h, "ativos_agora": [a["label"] for a in r["active"]],
+    return {"periodo_h": h, "comunicando": r["online"],
+            "ativos_agora": [a["label"] for a in r["active"]] if r["online"] else "não dá para saber: sem comunicação",
             "ocorrencias": len(r["events"]),
             "mais_frequentes": [{"alarme": k, "vezes": v} for k, v in sorted(count.items(), key=lambda x: -x[1])[:8]],
             "ultimos": [{"alarme": e["label"], "inicio": _hm(e.get("started") or e.get("ts")),
@@ -1806,12 +1813,13 @@ def factory(user: User = Depends(auth.current_user)):
     since = time.time() - 24 * 3600
     alarms = []
     for m in machines:
-        storage = fleet.storage_of(m.id)
-        if storage is None:
+        rt = fleet.runtime(m.id)
+        c = rt.collector if rt is not None else None
+        if c is None:
             continue
-        for e in storage.alarm_events(since, limit=50):
+        for e in c.storage.alarm_events(since, limit=50):
             alarms.append({"machine_id": m.id, "machine_name": m.name, "label": alarm_label(e["tag"]),
-                           "started": e["started"], "ended": e["ended"]})
+                           "started": e["started"], "ended": e["ended"], **_alarm_seen(c, e)})
     alarms.sort(key=lambda a: (a["ended"] is not None, -a["started"]))
     pieces = sum(r["pieces"] for r in rows)
     bad = sum(r["bad"] for r in rows)
@@ -2320,14 +2328,23 @@ def production(id: int, hours: float = Query(8, ge=1, le=24 * 31), user: User = 
     }
 
 
+def _alarm_seen(c: Collector, e: dict) -> dict:
+    """Alarme sem fim numa máquina sem comunicação: não se sabe se continua ligado. `last_seen` é a
+    última leitura (None = a máquina está comunicando, ou o alarme já terminou)."""
+    lost = e["ended"] is None and not c.online
+    return {"last_seen": (c.last_seen or e["started"]) if lost else None}
+
+
 @app.get("/api/machines/{id}/alarms")
 def alarms(id: int, hours: float = Query(24, ge=1, le=24 * 31), user: User = Depends(auth.current_user)):
     c = _c(user, id)
     events = c.storage.alarm_events(time.time() - hours * 3600)
     for e in events:
         e["label"] = alarm_label(e["tag"])
+        e.update(_alarm_seen(c, e))
     return {
-        "active": [{"tag": t, "label": alarm_label(t)} for t in sorted(c.active_alarms)],
+        "online": c.online,
+        "active": [{"tag": t, "label": alarm_label(t)} for t in sorted(c.current_alarms)],
         "monitored": len(c.alarm_tags),
         "events": events,
     }
