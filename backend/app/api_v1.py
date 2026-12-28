@@ -80,11 +80,16 @@ class MachineOut(BaseModel):
     name: str
     online: bool | None = Field(description="Se o CH Pulse está recebendo dados da máquina agora")
     state: str | None = Field(description="Estado da máquina (ex.: produzindo, parada, alarme)")
-    active_alarms: int = Field(description="Alarmes ativos agora")
+    active_alarms: int | None = Field(description="Alarmes ativos agora; null se a máquina está offline")
 
 
 class MachinesOut(BaseModel):
     machines: list[MachineOut]
+
+
+def _alarms_now(st: dict) -> int | None:
+    """Offline não se sabe: o coletor guarda os alarmes da última leitura até a máquina voltar."""
+    return int(st.get("active_alarms") or 0) if st.get("online") else None
 
 
 @v1.get("/machines", response_model=MachinesOut, summary="Máquinas que a chave enxerga")
@@ -94,7 +99,7 @@ def list_machines(request: Request, key: dict = Depends(api_key)):
     for m in key_machines(request, key):
         st = fleet.status_of(m.id)
         out.append(MachineOut(id=m.id, name=m.name, online=st.get("online"), state=st.get("state"),
-                              active_alarms=int(st.get("active_alarms") or 0)))
+                              active_alarms=_alarms_now(st)))
     return MachinesOut(machines=out)
 
 
@@ -144,11 +149,12 @@ def machine_live(id: int, request: Request, key: dict = Depends(api_key)):
     m = _machine(request, key, id)
     c = _collector(request, m)
     st = request.app.state.fleet.status_of(m.id)
-    val = lambda t: core.to_number(c.values.get(t)) if t else None
+    online = bool(st.get("online"))  # offline: null em vez da última leitura (que pode ser de dias atrás)
+    val = lambda t: core.to_number(c.values.get(t)) if t and online else None
     temps = [Temperature(zone=z[0], actual_c=_round(val(z[1])), setpoint_c=_round(val(z[2])))
-             for z in core._zones(m, c)]
+             for z in core._zones(m, c)] if online else []
     return LiveOut(id=m.id, name=m.name, online=st.get("online"), state=st.get("state"),
-                   active_alarms=int(st.get("active_alarms") or 0), cycle_time_s=_round(val("CycleMonitor"), 2),
+                   active_alarms=_alarms_now(st), cycle_time_s=_round(val("CycleMonitor"), 2),
                    counter=val("ProductionCount"), temperatures=temps)
 
 
@@ -190,12 +196,12 @@ def machine_production(id: int, request: Request, hours: float = Query(24, ge=1,
 class AlarmEvent(BaseModel):
     alarm: str
     start: float
-    end: float | None
-    minutes: float | None
+    end: float | None = Field(description="null = ainda aberto na última leitura da máquina")
+    minutes: float | None = Field(description="Duração; null enquanto o alarme está aberto")
 
 
 class AlarmsOut(BaseModel):
-    active: list[str] = Field(description="Alarmes ativos agora")
+    active: list[str] | None = Field(description="Alarmes ativos agora; null se a máquina está offline")
     events: list[AlarmEvent]
 
 
@@ -207,9 +213,10 @@ def machine_alarms(id: int, request: Request, hours: float = Query(24, ge=1, le=
     c = _collector(request, m)
     now = time.time()
     events = [AlarmEvent(alarm=alarm_label(e["tag"]), start=e["started"], end=e["ended"],
-                         minutes=_round(((e["ended"] or now) - e["started"]) / 60))
+                         minutes=_round((e["ended"] - e["started"]) / 60) if e["ended"] else None)
               for e in c.storage.alarm_events(now - hours * 3600)]
-    return AlarmsOut(active=[alarm_label(t) for t in sorted(c.active_alarms)], events=events)
+    online = bool(request.app.state.fleet.status_of(m.id).get("online"))
+    return AlarmsOut(active=[alarm_label(t) for t in sorted(c.active_alarms)] if online else None, events=events)
 
 
 class Stop(BaseModel):
@@ -308,6 +315,7 @@ _DESC = ("API somente leitura do CH Pulse. Envie a chave no cabeçalho `Authoriz
          f"Limite: {RATE_PER_MIN} chamadas por minuto por chave.\n\n"
          "Toda chave lê: lista de máquinas, dados ao vivo, produção e alarmes. Paradas, OEE e ordens só "
          "se a chave tiver esses módulos. Máquina fora da chave responde 404; módulo fora da chave, 403. "
+         "Com a máquina offline, os dados de agora (alarmes ativos, ciclo, temperaturas) vêm null ou vazios. "
          "Horários em Unix (segundos, UTC); períodos de até 7 dias (168 h).\n\n"
          "Exemplo: `curl -H \"Authorization: Bearer chp_...\" https://SEU-SERVIDOR/api/v1/machines`")
 

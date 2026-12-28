@@ -111,3 +111,29 @@ def test_cliente_perde_o_modulo_e_a_chave_perde_junto(d):
     assert d.raw.get(f"/api/v1/machines/{d.a1}/oee", headers=h).status_code == 200
     d.accounts.update_client(d.abc, modules=["paradas"])
     assert d.raw.get(f"/api/v1/machines/{d.a1}/oee", headers=h).status_code == 403
+
+
+def test_offline_nao_mostra_leitura_velha_como_se_fosse_de_agora(d, monkeypatch):
+    """Alarme aberto na última leitura fica no banco até a máquina voltar: offline, a API responde
+    null (não se sabe), nunca "N alarmes ativos agora"."""
+    from app.tags import ALARM_PREFIX
+    fleet = main.app.state.fleet
+    c = fleet.runtime(d.a1).collector
+    c.active_alarms = {ALARM_PREFIX + "001"}
+    real = fleet.status_of
+    state = {"online": False}
+    monkeypatch.setattr(fleet, "status_of", lambda i: {**real(i), "online": state["online"], "active_alarms": 1})
+    h = d.key()
+
+    def one():
+        return next(m for m in d.raw.get("/api/v1/machines", headers=h).json()["machines"] if m["id"] == d.a1)
+
+    base = f"/api/v1/machines/{d.a1}"
+    assert one()["active_alarms"] is None
+    live = d.raw.get(base + "/live", headers=h).json()
+    assert live["active_alarms"] is None and live["cycle_time_s"] is None and live["counter"] is None
+    assert live["temperatures"] == []
+    assert d.raw.get(base + "/alarms", headers=h).json()["active"] is None
+    state["online"] = True
+    assert one()["active_alarms"] == 1
+    assert len(d.raw.get(base + "/alarms", headers=h).json()["active"]) == 1
